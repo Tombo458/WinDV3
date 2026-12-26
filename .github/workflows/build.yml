@@ -70,6 +70,11 @@ jobs:
           build\package.ps1 -Arch ${{ matrix.arch }} -Version $version -NoInstaller
           "name=WinDV-$version-${{ matrix.arch }}" >> $env:GITHUB_OUTPUT
 
+      - name: Smoke test
+        shell: pwsh
+        timeout-minutes: 5
+        run: build\smoke-test.ps1 -Zip "dist\${{ steps.package.outputs.name }}-portable.zip"
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.name }}
