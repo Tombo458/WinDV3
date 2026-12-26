@@ -28,9 +28,9 @@ frames on slow computers, and about knowing it when that happens anyway.
 - An interruption no longer ends the capture. If the video stops, WinDV presses Play, and
   then starts the connection again, a limited number of times. If a file can't be written,
   the capture goes on in a new one. The report lists every interruption.
-- Missing parts are repaired: at the end of the tape, WinDV runs the tape back to each of
-  them and captures it again, into separate files with `repair` in the name. It tries each
-  part at most three times. After a capture you stopped yourself, press **Repair**. Put the
+- Missing parts are repaired: at the end of the tape, WinDV rewinds the tape to the
+  start, winds to each of them and captures it again, into separate files with `repair` in
+  the name. It tries each part at most three times. After a capture you stopped yourself, press **Repair**. Put the
   frames in place with [`tools/merge-repairs.py`](tools/merge-repairs.py).
 - Pressing Stop no longer throws away the frames that were still in the buffer.
 - Errors while closing a file are reported, and a file that is briefly locked by another

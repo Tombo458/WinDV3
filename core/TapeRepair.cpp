@@ -21,13 +21,27 @@ constexpr int kMinPrerollSeconds = 3;
 constexpr int kJoinSeconds = 20;
 // Closer than this, playing is quicker than cueing forward.
 constexpr int kPlayOnSeconds = 60;
+// Further than this, winding is quicker than cueing: the deck needs some ten
+// seconds to stop, wind, and play again.
+constexpr int kWindSeconds = 180;
+// Camcorders wind at 20 to 40 times normal speed. Winding too far costs more than
+// not far enough, so start with a high guess, and don't aim for the whole distance.
+constexpr int kFirstWindSpeed = 40;
+constexpr int kMinWindSpeed = 10;
+constexpr int kMaxWindSpeed = 60;
+constexpr double kWindAim = 0.85;
+// A deck that got no further than this did not wind.
+constexpr int kMinWoundSeconds = 10;
+// How long a deck gets to start winding, or to stop if it doesn't say what it is
+// doing. Winding for less than this makes no sense.
+constexpr auto kModeTime = 3s;
 // The tape runs steadily after this many consecutive frames.
 constexpr int kSteadyFrames = 12;
 // While cueing, two positions in a row further apart than this are misread.
 constexpr int kCueJumpSeconds = 60;
 constexpr auto kPatience = 12s;
-constexpr int kMaxCues = 5;
-constexpr int kMaxWinds = 4;
+constexpr int kMaxMoves = 8;
+constexpr int kMaxStalls = 4;
 // Cueing over a whole tape takes minutes; a pass takes as long as the stretch.
 constexpr auto kMaxCueTime = 20min;
 constexpr auto kPassSlack = 2min;
@@ -35,7 +49,7 @@ constexpr auto kPassSlack = 2min;
 } // namespace
 
 TapeRepair::TapeRepair(const std::vector<TapeMonitor::Gap>& gaps, int frameRate, Clock::time_point now)
-    : m_frameRate(frameRate), m_started(now), m_entered(now), m_progress(now)
+    : m_frameRate(frameRate), m_started(now), m_entered(now), m_progress(now), m_windSpeed(kFirstWindSpeed)
 {
 	for (const TapeMonitor::Gap& gap : gaps) {
 		if (gap.frames > 0 && gap.frames <= Seconds(kMaxGapSeconds)) {
@@ -60,13 +74,12 @@ TapeRepair::TapeRepair(const std::vector<TapeMonitor::Gap>& gaps, int frameRate,
 			break;
 		}
 	}
-	std::reverse(m_stretches.begin(), m_stretches.end());
 	if (m_stretches.empty()) {
 		m_phase = Phase::Done;
 	}
 }
 
-TapeRepair::Step TapeRepair::Frame(std::optional<long> position, Clock::time_point now)
+TapeRepair::Step TapeRepair::Frame(std::optional<long> position, std::optional<DeckMode> mode, Clock::time_point now)
 {
 	if (m_phase != Phase::Done && now - m_started >= kMaxDuration) {
 		return GiveUp();
@@ -75,10 +88,15 @@ TapeRepair::Step TapeRepair::Frame(std::optional<long> position, Clock::time_poi
 	case Phase::Done:
 		return {};
 	case Phase::Start:
-		return Enter(Phase::Approach, DeckRequest::Play, now);
+	case Phase::Rewind:
+		return RewindToStart(mode, now);
+	case Phase::Stopping:
+		if (mode == DeckMode::Stopped || (mode == DeckMode::Unknown && now - m_entered >= kModeTime)) {
+			return Enter(Phase::Wind, m_windForward ? DeckRequest::WindForward : DeckRequest::WindReverse, now);
+		}
+		return now - m_entered < kPatience ? Step{} : Stalled(now);
 	case Phase::Wind:
-		// Further back each time; a winding tape gives no positions to go by.
-		return now - m_progress >= 3s * m_winds ? Enter(Phase::Approach, DeckRequest::Play, now) : Step{};
+		return Wind(mode, now);
 	default:
 		break;
 	}
@@ -92,6 +110,7 @@ TapeRepair::Step TapeRepair::Frame(std::optional<long> position, Clock::time_poi
 		m_steady = m_last && *position == *m_last + 1 ? m_steady + 1 : 0;
 		m_last = position;
 		if (m_steady >= kSteadyFrames) {
+			LearnWindSpeed(*position);
 			return Steer(*position, now);
 		}
 		return now - m_progress < kPatience ? Step{} : Stalled(now);
@@ -113,6 +132,72 @@ TapeRepair::Step TapeRepair::Enter(Phase phase, DeckRequest request, Clock::time
 	return {request, false, false};
 }
 
+TapeRepair::Step TapeRepair::RewindToStart(std::optional<DeckMode> mode, Clock::time_point now)
+{
+	if (m_phase == Phase::Start) {
+		m_phase = Phase::Rewind;
+		m_rewind.emplace(now);
+	}
+	if (!mode) {
+		return {};
+	}
+	const DeckRequest request = m_rewind->Update(*mode, now);
+	if (!m_rewind->Done()) {
+		return {request};
+	}
+	// If the deck didn't follow, go on from here: cueing may still work.
+	m_atStart = !m_rewind->Failed();
+	m_canWind = m_atStart;
+	m_rewind.reset();
+	return Enter(Phase::Approach, DeckRequest::Play, now);
+}
+
+TapeRepair::Step TapeRepair::StartWind(bool forward, Clock::duration duration, std::optional<long> from,
+                                       Clock::time_point now)
+{
+	m_windForward = forward;
+	m_windTime = duration;
+	m_windFrom = from;
+	m_windSeen = false;
+	m_windStopped = false;
+	return Enter(Phase::Stopping, DeckRequest::Stop, now);
+}
+
+TapeRepair::Clock::duration TapeRepair::WindTime(long frames) const
+{
+	const std::chrono::duration<double> time(kWindAim * frames / m_frameRate / m_windSpeed);
+	return std::clamp<Clock::duration>(std::chrono::duration_cast<Clock::duration>(time), kModeTime,
+	                                   TapeRewind::kMaxWindTime);
+}
+
+TapeRepair::Step TapeRepair::Wind(std::optional<DeckMode> mode, Clock::time_point now)
+{
+	const auto elapsed = now - m_entered;
+	if (mode == (m_windForward ? DeckMode::FastForward : DeckMode::Rewind)) {
+		m_windSeen = true;
+	} else if (mode == DeckMode::Stopped && (m_windSeen || elapsed >= kModeTime)) {
+		m_windStopped = m_windSeen;
+		m_atStart = m_windStopped && !m_windForward;
+		return Enter(Phase::Approach, DeckRequest::Play, now);
+	}
+	return elapsed >= m_windTime ? Enter(Phase::Approach, DeckRequest::Play, now) : Step{};
+}
+
+void TapeRepair::LearnWindSpeed(long position)
+{
+	const std::optional<long> from = std::exchange(m_windFrom, std::nullopt);
+	if (!from || m_windStopped) {
+		return; // it didn't wind for the whole time
+	}
+	const long wound = m_windForward ? position - *from : *from - position;
+	if (wound < Seconds(kMinWoundSeconds)) {
+		m_canWind = false; // cue instead
+		return;
+	}
+	const double seconds = std::chrono::duration<double>(m_windTime).count();
+	m_windSpeed = std::clamp(static_cast<int>(wound / m_frameRate / seconds), kMinWindSpeed, kMaxWindSpeed);
+}
+
 TapeRepair::Step TapeRepair::Steer(long position, Clock::time_point now)
 {
 	if (m_current >= m_stretches.size()) {
@@ -120,15 +205,23 @@ TapeRepair::Step TapeRepair::Steer(long position, Clock::time_point now)
 		return {DeckRequest::Stop, false, false};
 	}
 	const long start = m_stretches[m_current].first - kMarginFrames;
-	if (!m_atEnd && m_cues < kMaxCues) {
+	const long target = start - Seconds(kPrerollSeconds);
+	if (m_moves < kMaxMoves) {
 		// This close to the start of the tape there is nothing to go back to: the
 		// deck would stop there, without a picture.
-		if (position > start - Seconds(kMinPrerollSeconds) && position > Seconds(kMinPrerollSeconds)) {
-			++m_cues;
+		if (!m_atStart && position > start - Seconds(kMinPrerollSeconds) && position > Seconds(kMinPrerollSeconds)) {
+			++m_moves;
+			if (m_canWind && position - target > Seconds(kWindSeconds)) {
+				return StartWind(false, WindTime(position - target), position, now);
+			}
 			return Enter(Phase::Reverse, DeckRequest::CueReverse, now);
 		}
-		if (position < start - Seconds(kPrerollSeconds + kPlayOnSeconds)) {
-			++m_cues;
+		if (position < target - Seconds(kPlayOnSeconds)) {
+			++m_moves;
+			m_atStart = false;
+			if (m_canWind && target - position > Seconds(kWindSeconds)) {
+				return StartWind(true, WindTime(target - position), position, now);
+			}
 			return Enter(Phase::Forward, DeckRequest::CueForward, now);
 		}
 	}
@@ -163,7 +256,7 @@ TapeRepair::Step TapeRepair::Cue(long position, Clock::time_point now)
 		return Stalled(now); // the deck ignored the request
 	}
 	// No further back than this: play from here.
-	m_atEnd = back;
+	m_atStart = back;
 	return Enter(Phase::Approach, DeckRequest::Play, now);
 }
 
@@ -205,12 +298,16 @@ TapeRepair::Step TapeRepair::Stalled(Clock::time_point now)
 			return {DeckRequest::Stop, false, true};
 		}
 	}
-	if (++m_winds > kMaxWinds) {
+	if (++m_stalls > kMaxStalls) {
 		return GiveUp();
 	}
-	m_atEnd = false;
-	Step step = Enter(Phase::Wind, DeckRequest::WindReverse, now);
+	const bool noPicture = m_phase == Phase::Approach && !m_last;
+	// Blank at the start of the tape: look further on. Elsewhere, look back, and
+	// further back each time.
+	const bool forward = std::exchange(m_atStart, false);
+	Step step = StartWind(forward, 3s * m_stalls, std::nullopt, now);
 	step.close = true;
+	step.restart = noPicture;
 	return step;
 }
 
@@ -223,9 +320,9 @@ TapeRepair::Step TapeRepair::GiveUp()
 
 void TapeRepair::EndAttempt()
 {
-	m_cues = 0;
-	m_winds = 0;
-	m_atEnd = false;
+	m_moves = 0;
+	m_stalls = 0;
+	m_atStart = false;
 	if (++m_attempts >= kAttempts || !IsMissingIn(m_stretches[m_current])) {
 		++m_current;
 		m_attempts = 0;

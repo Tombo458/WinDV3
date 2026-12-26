@@ -309,6 +309,8 @@ void DVEngine::StartRepair()
 		throw DShowError(L"There is nothing to repair");
 	}
 	m_stopReason = StopReason::None;
+	m_repairStretch = 0;
+	m_repairStretches = 0;
 	m_state.compare_exchange_strong(expected, Repairing);
 }
 
@@ -669,13 +671,19 @@ void DVEngine::RepairStep(const std::optional<windv::FrameQueue::Frame>& frame, 
 		m_repair.emplace(m_gapList, m_frameRate, now);
 		m_repairFrames = m_repair->MissingFrames();
 		m_repairStretches = m_repair->StretchCount();
+		m_nextRepairPoll = now;
 	}
 
 	std::optional<long> position;
 	if (frame) {
 		position = m_tapeMap.Locate(windv::GetDVTapePosition(frame->data), dvTime);
 	}
-	const windv::TapeRepair::Step step = m_repair->Frame(position, now);
+	std::optional<windv::DeckMode> mode;
+	if (m_repair->WantsMode() && now >= m_nextRepairPoll) {
+		m_nextRepairPoll = now + kSignalPoll; // frames may still arrive, but needn't all ask the deck
+		mode = Input()->Mode();
+	}
+	const windv::TapeRepair::Step step = m_repair->Frame(position, mode, now);
 	m_repairStretch = m_repair->CurrentStretch();
 
 	if (step.keep) {
@@ -693,6 +701,15 @@ void DVEngine::RepairStep(const std::optional<windv::FrameQueue::Frame>& frame, 
 	}
 	if (step.close) {
 		FinishWriter();
+	}
+	if (step.restart) {
+		// Some camcorders end the video stream when the tape stops.
+		try {
+			Input()->Stop();
+			Input()->Run(this);
+		} catch (const DShowError& e) {
+			OutputDebugStringW((L"Can't restart: " + e.Message() + L"\n").c_str());
+		}
 	}
 	if (step.request != windv::DeckRequest::None) {
 		Input()->Request(step.request);

@@ -79,7 +79,7 @@
                             <ToggleSwitch x:Name="AutoRepairSwitch" Header="Repair missing parts at the end of the tape" />
                             <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       Text="When a capture has stopped at the end of the tape and frames are missing, WinDV runs the tape back and captures those parts again, at most three times each, into separate files with 'repair' in the name. Your capture itself is not changed. The camcorder must be controllable over FireWire." />
+                                       Text="When a capture has stopped at the end of the tape and frames are missing, WinDV rewinds the tape to the start and captures those parts again, at most three times each, into separate files with 'repair' in the name. Your capture itself is not changed. The camcorder must be controllable over FireWire." />
                         </StackPanel>
 
                         <Grid ColumnSpacing="16">

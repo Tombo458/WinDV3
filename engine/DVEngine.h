@@ -88,7 +88,8 @@ public:
 	long GetGaps() const { return m_gaps; }
 	// Missing frames that StartRepair can go and look for; 0 while capturing.
 	long GetRepairable() const { return m_repairable; }
-	// While repairing: the stretch of tape being captured again, from 1.
+	// While repairing: the stretch of tape being captured again, from 1; 0 while
+	// rewinding to the start.
 	int GetRepairStretch() const { return m_repairStretch; }
 	int GetRepairStretches() const { return m_repairStretches; }
 	// Capturing, but the video has stopped and the engine tries to go on.
@@ -203,6 +204,7 @@ private:
 	int m_frameRate = 25;
 	std::optional<windv::TapeRepair> m_repair;
 	long m_repairFrames = 0; // missing when the repair started
+	windv::TapeRepair::Clock::time_point m_nextRepairPoll;
 	std::optional<windv::TapeRewind> m_rewind;
 	windv::TapeRewind::Clock::time_point m_nextRewindStep;
 	bool m_rewound = false; // this capture began with rewinding, so Play is up to us

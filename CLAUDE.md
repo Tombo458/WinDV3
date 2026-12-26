@@ -213,7 +213,9 @@ in a `CComPtr<CMyFilter>`. The pattern is a raw typed pointer plus a
   without opening them.
 - WinDV 3 adds `core/TapeMonitor` (gaps in the tape's timecode, end of tape) and
   `core/CaptureReport` (the text file next to the captured files). `core/CaptureResume`
-  decides how a capture goes on after the video stops; every step has a limit. The capture queue
+  decides how a capture goes on after the video stops; every step has a limit. `core/TapeRepair`
+  rewinds to the start and works forwards. A camcorder only winds at full speed when it is
+  stopped: `ED_MODE_FF`/`REW` on a playing tape cues with a picture, so stop it first. The capture queue
   holds 750 frames; `CAVIWriter::Finish` must stay well below that.
 - Capture stops on its own with a `StopReason` (duration, signal lost, tape stopped,
   disk full), and

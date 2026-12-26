@@ -971,7 +971,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!HasError)
         {
             ShowMessage("Repairing", $"The capture is saved, but not everything arrived: {loss}. WinDV is now " +
-                "running the tape back to capture those parts again. Press Stop to end this." + ProblemNote(),
+                "rewinding the tape to capture those parts again. Press Stop to end this." + ProblemNote(),
                 _fileProblem.Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
         }
     }
@@ -1119,6 +1119,7 @@ public sealed partial class MainViewModel : ObservableObject
         EngineState.Capturing when s.IsResuming => "The video stopped: waiting for it to go on",
         EngineState.Capturing => $"Capturing to {_capturingTo}",
         EngineState.Rewinding => "Rewinding to the start of the tape, then capturing",
+        EngineState.Repairing when s.RepairStretch <= 0 => "Rewinding to the start of the tape, then repairing",
         EngineState.Repairing => $"Repairing missing parts: {s.RepairStretch} of {s.RepairStretches}",
         EngineState.RecordPaused => "Ready. Press Play to record to tape.",
         EngineState.Recording => "Recording to tape",
