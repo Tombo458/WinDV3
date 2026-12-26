@@ -161,7 +161,8 @@ TEST_CASE("A gap at the very start of the tape is repaired")
 {
 	auto repair = Make({{60, 5}});
 	auto deck = DeckAt(20000, 20000);
-	SUBCASE("on a deck that keeps showing a picture there") {}
+	SUBCASE("on a deck that keeps showing a picture there")
+	{}
 	SUBCASE("on a deck that stops there")
 	{
 		deck.stopsAtStart = true;
