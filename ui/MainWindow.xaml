@@ -148,7 +148,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Ellipse Width="14" Height="14" VerticalAlignment="Center"
                                          Fill="{x:Bind local:Ui.RecDot(ViewModel.IsCapturing), Mode=OneWay}" />
-                                <TextBlock Text="{x:Bind local:Ui.RecLabel(ViewModel.IsCapturing), Mode=OneWay}"
+                                <TextBlock Text="{x:Bind local:Ui.RecLabel(ViewModel.IsCapturing, ViewModel.IsRunningTape), Mode=OneWay}"
                                            VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
@@ -183,14 +183,14 @@
                                   SelectedItem="{x:Bind ViewModel.CaptureDevice, Mode=OneWay}"
                                   SelectionChanged="CaptureDevice_SelectionChanged"
                                   PlaceholderText="No DV device found" />
-                        <Button Grid.Column="2" Command="{x:Bind ViewModel.RefreshDevicesCommand}"
+                        <Button Grid.Column="2" Command="{x:Bind ViewModel.LookForDevicesCommand}"
                                 ToolTipService.ToolTip="Look for devices again" AutomationProperties.Name="Refresh devices">
                             <FontIcon Glyph="&#xE72C;" FontSize="14" />
                         </Button>
                         <TextBlock Grid.Row="1" Text="Save to" VerticalAlignment="Center" />
                         <TextBox Grid.Row="1" Grid.Column="1"
-                                 Text="{x:Bind ViewModel.CaptureFile, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                 PlaceholderText="Folder and name for captured files, e.g. D:\Video\Holiday" />
+                                 Text="{x:Bind ViewModel.CaptureFolder, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 PlaceholderText="Folder for the captured files, e.g. D:\Video\Holiday" />
                         <Button Grid.Row="1" Grid.Column="2" Content="Browse..." Click="BrowseCapture_Click" />
                     </Grid>
 
@@ -217,7 +217,7 @@
                                   SelectedItem="{x:Bind ViewModel.RecordDevice, Mode=OneWay}"
                                   SelectionChanged="RecordDevice_SelectionChanged"
                                   PlaceholderText="No DV device found" />
-                        <Button Grid.Row="1" Grid.Column="2" Command="{x:Bind ViewModel.RefreshDevicesCommand}"
+                        <Button Grid.Row="1" Grid.Column="2" Command="{x:Bind ViewModel.LookForDevicesCommand}"
                                 ToolTipService.ToolTip="Look for devices again" AutomationProperties.Name="Refresh devices">
                             <FontIcon Glyph="&#xE72C;" FontSize="14" />
                         </Button>

@@ -28,10 +28,11 @@ std::wstring FormatFrames(long frames, int frameRate)
 	return text;
 }
 
-void CaptureReport::AddGap(const TapeMonitor::Gap& gap, int frameRate, std::time_t recordedAt)
+void CaptureReport::AddGap(const TapeMonitor::Gap& gap, int frameRate, std::time_t recordedAt, bool inLastFile)
 {
 	m_missing += gap.frames;
-	m_gaps.push_back({gap, frameRate, recordedAt, m_files.size()});
+	const std::size_t file = inLastFile && !m_files.empty() ? m_files.size() - 1 : m_files.size();
+	m_gaps.push_back({gap, frameRate, recordedAt, file});
 }
 
 void CaptureReport::AddFile(std::wstring_view filename)

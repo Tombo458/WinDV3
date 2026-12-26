@@ -81,4 +81,15 @@ std::wstring FormatTime(std::wstring_view format, std::time_t time)
 	return {};
 }
 
+std::wstring FormatFileTime(std::wstring_view format, std::time_t time)
+{
+	std::wstring text = FormatTime(format, time);
+	for (wchar_t& c : text) {
+		if (c < L' ' || Contains(L"\\/:*?\"<>|", c)) {
+			c = L'-';
+		}
+	}
+	return text;
+}
+
 } // namespace windv

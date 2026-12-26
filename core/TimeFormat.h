@@ -16,4 +16,8 @@ bool IsValidTimeFormat(std::wstring_view format);
 // invalid or the timestamp cannot be represented.
 std::wstring FormatTime(std::wstring_view format, std::time_t time);
 
+// The same for a file name: characters it can't have, like the ':' of %H:%M,
+// become '-'. Windows would put the video in a hidden stream otherwise.
+std::wstring FormatFileTime(std::wstring_view format, std::time_t time);
+
 } // namespace windv

@@ -120,6 +120,11 @@ COutputGraph::~COutputGraph()
 	}
 }
 
+void COutputGraph::Abort()
+{
+	m_MC->Stop();
+}
+
 HRESULT COutputGraph::GetDeliveryBuffer(IMediaSample** sample)
 {
 	return m_outputFilter->m_output->GetDeliveryBuffer(sample, nullptr, nullptr, 0);

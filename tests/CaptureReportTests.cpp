@@ -59,6 +59,17 @@ TEST_CASE("Gaps are listed with the file they are in")
 	CHECK(Contains(text, L"  tape.02.avi\n"));
 }
 
+TEST_CASE("A gap can belong to the file that was just closed")
+{
+	CaptureReport report(kStarted);
+	report.AddGap({250, 7}, 25, 0, true); // no file yet
+	report.AddFile(L"tape.00.avi");
+	report.AddGap({500, 3}, 25, 0, true);
+	report.AddFile(L"tape.01.avi");
+	CHECK(Contains(report.Text(), L"  0:00:10  7  unknown date  tape.00.avi\n"));
+	CHECK(Contains(report.Text(), L"  0:00:20  3  unknown date  tape.00.avi\n"));
+}
+
 TEST_CASE("Dropped frames and problems make a capture incomplete")
 {
 	CaptureReport dropped(kStarted);

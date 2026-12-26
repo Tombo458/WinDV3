@@ -24,6 +24,7 @@ struct FakeDeck {
 	int delay = 0;
 	int requests = 0;
 	bool obeys = true;
+	bool stopsAtStart = false; // and gives no picture then, like most decks
 
 	void Request(DeckRequest request)
 	{
@@ -54,6 +55,11 @@ struct FakeDeck {
 			break;
 		default:
 			break;
+		}
+		if (stopsAtStart && position <= 0 && mode != DeckRequest::Play) {
+			position = 0;
+			mode = DeckRequest::Stop;
+			return std::nullopt;
 		}
 		position = std::clamp(position, 0L, tapeEnd);
 		if (mode == DeckRequest::WindReverse || position < firstRecorded || position > lastRecorded) {
@@ -155,6 +161,11 @@ TEST_CASE("A gap at the very start of the tape is repaired")
 {
 	auto repair = Make({{60, 5}});
 	auto deck = DeckAt(20000, 20000);
+	SUBCASE("on a deck that keeps showing a picture there") {}
+	SUBCASE("on a deck that stops there")
+	{
+		deck.stopsAtStart = true;
+	}
 	const Run run = Repair(repair, deck, kEverything);
 	CHECK_FALSE(repair.Failed());
 	CHECK(run.took < 15min);

@@ -34,7 +34,7 @@ public sealed class SettingsStore
 
     // Capture
     public string CaptureDevice { get; set; } = DefaultDevice;
-    public string CaptureFile { get; set; } = "";
+    public string CaptureFolder { get; set; } = "";
     public bool Type2Avi { get; set; } = true;
     public int DiscontinuityThreshold { get; set; } = 1;
     public int MaxAviFrames { get; set; } = 25 * 60 * 15;
@@ -86,7 +86,9 @@ public sealed class SettingsStore
         settings.PreviewMuted = GetInt(main, "PreviewMuted", 0) > 0;
 
         settings.CaptureDevice = GetString(capture, "DVDevice", DefaultDevice);
-        settings.CaptureFile = GetString(capture, "File", "");
+        // New in WinDV 3.2.1; before that, and in WinDV 2, there is only "File".
+        string folder = GetString(capture, "Folder", "");
+        settings.CaptureFolder = folder.Length > 0 ? folder : CapturePath.FromFileBase(GetString(capture, "File", ""));
         settings.Type2Avi = GetInt(capture, "Type2AVI", 1) > 0;
         settings.DiscontinuityThreshold = Math.Max(0, GetInt(capture, "DiscontinuityThreshold", 1));
         settings.MaxAviFrames = Math.Max(10, GetInt(capture, "MaxAVIFrames", 25 * 60 * 15));
@@ -113,7 +115,19 @@ public sealed class SettingsStore
         return settings;
     }
 
-    public void Save()
+    /// <summary>Settings are a convenience: if they can't be saved, everything else goes on.</summary>
+    public void TrySave()
+    {
+        try
+        {
+            Save();
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+        {
+        }
+    }
+
+    private void Save()
     {
         using RegistryKey root = Registry.CurrentUser.CreateSubKey(KeyPath);
         using (RegistryKey main = root.CreateSubKey("MainWindow"))
@@ -131,7 +145,8 @@ public sealed class SettingsStore
         using (RegistryKey capture = root.CreateSubKey("Capture"))
         {
             capture.SetValue("DVDevice", CaptureDevice, RegistryValueKind.String);
-            capture.SetValue("File", CaptureFile, RegistryValueKind.String);
+            capture.SetValue("Folder", CaptureFolder, RegistryValueKind.String);
+            capture.SetValue("File", CapturePath.FileBase(CaptureFolder) ?? "", RegistryValueKind.String);
             SetInt(capture, "Type2AVI", Type2Avi ? 1 : 0);
             SetInt(capture, "DiscontinuityThreshold", DiscontinuityThreshold);
             SetInt(capture, "MaxAVIFrames", MaxAviFrames);

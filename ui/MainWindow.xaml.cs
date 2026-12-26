@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
     private async void Root_Loaded(object sender, RoutedEventArgs e)
     {
         Root.Loaded -= Root_Loaded;
+        bool firstRun = _settings.IsFirstRun; // it no longer is once there is a window size
         RestoreWindowPlacement();
         UpdatePreview();
 
@@ -91,7 +92,6 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        bool firstRun = _settings.IsFirstRun;
         await ViewModel.StartAsync(commandLine);
         if (commandLine.Mode != CommandLineMode.Interactive)
         {
@@ -137,14 +137,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         if (saveSettings)
         {
             _settings.WorkingDirectory = Environment.CurrentDirectory;
-            try
-            {
-                _settings.Save();
-            }
-            catch (Exception e) when (e is UnauthorizedAccessException or IOException)
-            {
-                // Settings are a convenience; never block closing on them.
-            }
+            _settings.TrySave();
         }
         _engine.Dispose();
 
@@ -178,6 +171,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         if (_settings.IsFirstRun)
         {
             AppWindow.Resize(new SizeInt32((int)(1040 * scale), (int)(780 * scale)));
+            SaveWindowPlacement(); // in case it is closed maximized
             return;
         }
 
@@ -242,6 +236,11 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         {
             UpdatePreview();
         }
+        if (e.PropertyName is nameof(MainViewModel.SelectedTool))
+        {
+            // The command line can choose the tool too.
+            (ViewModel.SelectedTool == Tool.Record ? RecordItem : CaptureItem).IsSelected = true;
+        }
     }
 
     // The preview is a native child window, so it is positioned by hand over
@@ -305,8 +304,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
-    // Chooses the folder; the name part of "Save to" stays as it is. The save
-    // dialog used before (FileSavePicker) did nothing in the published app.
+    // Chooses the folder. The save dialog used before (FileSavePicker) did nothing
+    // in the published app.
     private async void BrowseCapture_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -321,9 +320,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 return;
             }
 
-            string name = Path.GetFileName(ViewModel.CaptureFile.Trim());
             TrySetWorkingDirectory(folder.Path);
-            ViewModel.CaptureFile = Path.Combine(folder.Path, name.Length > 0 ? name : "capture");
+            ViewModel.CaptureFolder = folder.Path;
         }
         catch (Exception exception)
         {
@@ -340,7 +338,17 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, _hwnd);
 
-        IReadOnlyList<StorageFile> files = await picker.PickMultipleFilesAsync();
+        IReadOnlyList<StorageFile> files;
+        try
+        {
+            files = await picker.PickMultipleFilesAsync();
+        }
+        catch (Exception exception)
+        {
+            ViewModel.ReportProblem($"Can't open the file dialog: {exception.Message} You can also drop the files " +
+                                    "on this window.");
+            return;
+        }
         if (files.Count == 0)
         {
             return;
@@ -366,7 +374,16 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        var paths = (await e.DataView.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p.Length > 0).ToList();
+        List<string> paths;
+        try
+        {
+            paths = (await e.DataView.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p.Length > 0).ToList();
+        }
+        catch (Exception exception)
+        {
+            ViewModel.ReportProblem($"Can't use what was dropped: {exception.Message}");
+            return;
+        }
         if (paths.Count == 0)
         {
             return;
@@ -375,10 +392,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         if (ViewModel.IsCaptureTool)
         {
             string path = paths[0];
-            // A dropped folder means "capture into this folder".
-            ViewModel.CaptureFile = Directory.Exists(path)
-                ? Path.Combine(path, "capture")
-                : DvEngine.CaptureBase(path);
+            // A dropped folder, or the one a dropped file is in.
+            ViewModel.CaptureFolder = Directory.Exists(path) ? path : Path.GetDirectoryName(path) ?? path;
         }
         else
         {

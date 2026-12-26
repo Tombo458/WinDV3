@@ -22,7 +22,9 @@ public static class Ui
         ? new SolidColorBrush(Microsoft.UI.Colors.White)
         : (Brush)Application.Current.Resources["RecBrush"];
 
-    public static string RecLabel(bool capturing) => capturing ? "Stop REC" : "REC";
+    /// <summary>While the tape is repaired or rewound, the REC button only ends that.</summary>
+    public static string RecLabel(bool capturing, bool runningTape) =>
+        capturing ? "Stop REC" : runningTape ? "Stop" : "REC";
 
     public static Brush DiskBrush(bool low) => (Brush)Application.Current.Resources[
         low ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush"];

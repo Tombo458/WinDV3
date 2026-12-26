@@ -39,6 +39,10 @@ constexpr long kMaxWriteFailures = 10;
 constexpr int kDoubtfulSeconds = 2;
 // How long other threads get to let go of a device before it is opened again.
 constexpr std::chrono::seconds kReleaseTime{2};
+// How long the device may take to accept the last frames when recording to tape.
+constexpr DWORD kOutputPatienceMs = 5000;
+// The tape has moved this long after a pause: it plays again.
+constexpr int kPlayingAgainSeconds = 5;
 
 // Free bytes available to this user where a capture with this base name goes,
 // or nullopt if that can't be found out (the capture then just carries on).
@@ -129,6 +133,12 @@ std::wstring DVEngine::TakeError()
 	return std::exchange(m_error, {});
 }
 
+std::wstring DVEngine::GetFileProblem()
+{
+	std::scoped_lock lock(m_mutex);
+	return m_fileProblem;
+}
+
 void DVEngine::ReportError(const std::wstring& message)
 {
 	{
@@ -170,6 +180,10 @@ void DVEngine::Destroy()
 	}
 	if (m_thread.joinable()) {
 		m_thread.request_stop();
+		// A camcorder that takes no more video would keep the worker waiting for ever.
+		if (m_dvOutput && WaitForSingleObject(m_thread.native_handle(), kOutputPatienceMs) == WAIT_TIMEOUT) {
+			m_dvOutput->Abort();
+		}
 		m_thread.join();
 	}
 
@@ -277,7 +291,8 @@ void DVEngine::StopCapturing()
 		}
 		return;
 	}
-	for (const State running : {Repairing, Rewinding}) {
+	// Once more Capturing: rewinding may just have turned into it.
+	for (const State running : {Repairing, Rewinding, Capturing}) {
 		expected = running;
 		m_state.compare_exchange_strong(expected, CapturePaused);
 	}
@@ -419,7 +434,7 @@ void DVEngine::CapturingThread(std::stop_token /*stop*/)
 		const std::wstring reason = L"stopped by an error: " + error;
 		try {
 			if (m_inCapture) {
-				FinishCapture(reason);
+				FinishCapture(reason, true);
 			} else if (m_repair) {
 				FinishRepair(reason);
 			}
@@ -449,6 +464,9 @@ void DVEngine::FinishWriter()
 			}
 			if (!result.problem.empty()) {
 				m_report->AddProblem(name + L": " + result.problem);
+			}
+			if (result.failure) {
+				m_report->AddProblem(name + L": " + result.failure->Message());
 			}
 			WriteReport();
 		}
@@ -522,15 +540,15 @@ void DVEngine::RecoverWriter(const std::wstring& message, long framesInFile)
 			first = (std::max)(first, m_gapList.back().position + m_gapList.back().frames);
 		}
 		if (first <= last) {
-			AddGap({m_tapeMap.ToTape(first), last - first + 1}, first, m_lastRecordedAt);
+			AddGap({m_tapeMap.ToTape(first), last - first + 1}, first, m_lastRecordedAt, framesInFile > 0);
 		}
 	}
 	WriteReport();
 }
 
-void DVEngine::AddGap(const windv::TapeMonitor::Gap& gap, long position, std::time_t recordedAt)
+void DVEngine::AddGap(const windv::TapeMonitor::Gap& gap, long position, std::time_t recordedAt, bool inClosedFile)
 {
-	m_report->AddGap(gap, m_frameRate, recordedAt);
+	m_report->AddGap(gap, m_frameRate, recordedAt, inClosedFile);
 	m_gapList.push_back({position, gap.frames});
 	m_missing += gap.frames;
 	++m_gaps;
@@ -549,6 +567,7 @@ void DVEngine::ResumeStep(bool signal, windv::CaptureResume::Clock::time_point n
 	}
 	if (!m_resuming.exchange(true)) {
 		m_interruptedAt = std::time(nullptr);
+		m_interruptedSince = now;
 	}
 	if (!signal && !m_resumeCheck) {
 		CloseCaptureFile(); // safe on disk, whatever comes next
@@ -582,7 +601,10 @@ void DVEngine::ResumeStep(bool signal, windv::CaptureResume::Clock::time_point n
 
 void DVEngine::PlayOn()
 {
-	if (const auto input = Input(); input && m_DVctrl) {
+	if (m_tapeHeld || m_state != Capturing) {
+		return; // stopped or paused by the user while we were busy
+	}
+	if (const auto input = Input()) {
 		input->Request(windv::DeckRequest::Play);
 	}
 }
@@ -610,15 +632,27 @@ void DVEngine::Reconnect()
 	}
 }
 
-void DVEngine::FinishCapture(const std::wstring& reason)
+void DVEngine::FinishCapture(const std::wstring& reason, bool failed)
 {
 	if (m_report) {
 		m_report->Finish(std::time(nullptr), reason);
 	}
-	FinishWriter();
+	try {
+		FinishWriter();
+	} catch (const DShowError& e) {
+		OutputDebugStringW((e.Message() + L"\n").c_str()); // the report has it
+	}
 	WriteReport();
-	if (m_report && !m_report->Problems().empty()) {
-		ReportError(m_report->Problems().front() + L". See " + m_reportFile);
+	// Not an error: that would end the connection, and with it the repair or
+	// the next capture. After an error, that is the message to show.
+	if (!failed && m_report && !m_report->Problems().empty()) {
+		{
+			std::scoped_lock lock(m_mutex);
+			m_fileProblem = m_report->Problems().front() + L". See " + m_reportFile;
+		}
+		if (m_events) {
+			m_events->OnFileProblem();
+		}
 	}
 	if (m_everyNth <= 1 && !m_gapList.empty()) {
 		m_repairable = windv::TapeRepair(m_gapList, m_frameRate, windv::TapeRepair::Clock::now()).MissingFrames();
@@ -698,6 +732,7 @@ void DVEngine::RewindStep()
 	++m_session;
 	State expected = Rewinding;
 	if (m_state.compare_exchange_strong(expected, Capturing)) {
+		m_rewound = true;
 		Input()->Request(windv::DeckRequest::Play);
 	}
 }
@@ -780,11 +815,16 @@ void DVEngine::CaptureLoop()
 	windv::TapeMonitor tape;
 	std::wstring captureFile;
 	int framesSinceDiskCheck = 0;
+	bool fromStart = false;
+	int movingWhileHeld = 0; // frames in a row
 
 	const auto stopItself = [&](StopReason reason, const wchar_t* text) {
 		FinishCapture(text);
 		FinishOnItsOwn(Capturing, reason);
 	};
+	// After rewinding the tape has to play first. If it won't, don't wait for ever.
+	const auto neverPlayed = [&] { return fromStart && !tape.HasMoved() && m_resume.GaveUp(); };
+	const wchar_t* const neverPlayedText = L"the camcorder didn't play the tape after rewinding it";
 
 	for (;;) {
 		// Wake up regularly even without frames, to notice the signal is gone.
@@ -826,6 +866,12 @@ void DVEngine::CaptureLoop()
 			m_repairable = 0;
 			framesSinceDiskCheck = kDiskCheckFrames; // check straight away
 			m_resume = {};
+			fromStart = std::exchange(m_rewound, false);
+			movingWhileHeld = 0;
+			if (fromStart) {
+				m_resume.Moving(now);
+				m_resume.Postpone(now); // Play has just been pressed: give it time
+			}
 			m_resumeCheck.reset();
 			m_resuming = false;
 			m_writeFailures = 0;
@@ -855,6 +901,8 @@ void DVEngine::CaptureLoop()
 				ResumeStep(false, now);
 				if (m_resume.DeviceLost() || (signal.Lost(now) && (m_resume.GaveUp() || m_tapeHeld))) {
 					stopItself(StopReason::SignalLost, L"no signal from the camcorder");
+				} else if (neverPlayed()) {
+					stopItself(StopReason::TapeStopped, neverPlayedText);
 				}
 			} else if (state == Repairing) {
 				RepairStep(frame, 0, type);
@@ -905,7 +953,7 @@ void DVEngine::CaptureLoop()
 			}
 			m_resumeCheck.reset();
 			if (verdict == windv::ResumeCheck::Verdict::Rewound) {
-				if (const auto input = Input(); input && m_DVctrl) {
+				if (const auto input = Input()) {
 					input->Request(windv::DeckRequest::Stop);
 				}
 				stopItself(StopReason::TapeStopped, L"the tape had gone back to an earlier part");
@@ -948,13 +996,20 @@ void DVEngine::CaptureLoop()
 		m_report->SetTotals(m_counter, m_dropped, m_frameRate);
 
 		if (!tape.IsMoving()) {
+			movingWhileHeld = 0;
 			ResumeStep(true, now);
 		} else {
 			m_resume.Moving(now);
-			if (m_resuming.exchange(false)) {
+			if (m_tapeHeld && ++movingWhileHeld >= kPlayingAgainSeconds * m_frameRate) {
+				movingWhileHeld = 0;
+				if (GetDeckMode() == windv::DeckMode::Playing) {
+					m_tapeHeld = false; // Play was pressed on the camcorder itself
+				}
+			}
+			if (m_resuming.exchange(false) && (tape.HasMoved() || !fromStart)) {
+				const auto took = std::chrono::duration_cast<std::chrono::seconds>(now - m_interruptedSince);
 				m_report->AddInterruption(m_interruptedAt, L"the video had stopped; went on after " +
-				                                               std::to_wstring(std::time(nullptr) - m_interruptedAt) +
-				                                               L" s of trying");
+				                                               std::to_wstring(took.count()) + L" s of trying");
 				WriteReport();
 			}
 		}
@@ -965,6 +1020,8 @@ void DVEngine::CaptureLoop()
 			stopItself(StopReason::Duration, L"captured the requested length");
 		} else if (tape.Ended(m_signalLossSeconds, m_frameRate)) {
 			stopItself(StopReason::TapeStopped, L"the tape stopped or is blank");
+		} else if (neverPlayed()) {
+			stopItself(StopReason::TapeStopped, neverPlayedText);
 		}
 	}
 
@@ -983,7 +1040,9 @@ void DVEngine::RecordingThread(std::stop_token /*stop*/)
 	try {
 		RecordLoop();
 	} catch (const DShowError& e) {
-		ReportError(e.Message());
+		if (m_state != Idle) { // else Destroy() cut it short
+			ReportError(e.Message());
+		}
 	} catch (const std::exception& e) {
 		ReportError(Widen(e.what()));
 	}

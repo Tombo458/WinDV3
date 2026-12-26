@@ -72,6 +72,7 @@ internal enum NativeEvent
 {
     DvTimeChanged = 1,
     Error = 2,
+    FileProblem = 3,
 }
 
 public enum CommandLineMode
@@ -159,6 +160,10 @@ internal static unsafe partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
     public static partial int TakeError(nint engine, char* buffer, int length);
 
+    [LibraryImport(Dll, EntryPoint = "windv_get_file_problem")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+    public static partial int GetFileProblem(nint engine, char* buffer, int length);
+
     [LibraryImport(Dll, EntryPoint = "windv_reset")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
     public static partial NativeResult Reset(nint engine);
@@ -200,10 +205,6 @@ internal static unsafe partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
     public static partial NativeResult ParseCommandLine(nint* args, int count, out NativeCommandLine result,
         char* files, int length, out int needed);
-
-    [LibraryImport(Dll, EntryPoint = "windv_capture_base", StringMarshalling = StringMarshalling.Utf16)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
-    public static partial int CaptureBase(string filename, char* buffer, int length);
 
     [LibraryImport(Dll, EntryPoint = "windv_is_valid_time_format", StringMarshalling = StringMarshalling.Utf16)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]

@@ -35,7 +35,9 @@ frames on slow computers, and about knowing it when that happens anyway.
 - Pressing Stop no longer throws away the frames that were still in the buffer.
 - Errors while closing a file are reported, and a file that is briefly locked by another
   program no longer ends the capture.
-- The folder to save to is created if it isn't there, and Browse asks for that folder.
+- **Save to** is the folder the files go to, and nothing else. It is created if it isn't
+  there. The files are named after the folder: `D:\Video\Holiday` gives
+  `D:\Video\Holiday\Holiday.10-07-22_16-21.00.avi`.
 
 ## Download
 

@@ -121,7 +121,9 @@ TapeRepair::Step TapeRepair::Steer(long position, Clock::time_point now)
 	}
 	const long start = m_stretches[m_current].first - kMarginFrames;
 	if (!m_atEnd && m_cues < kMaxCues) {
-		if (position > start - Seconds(kMinPrerollSeconds)) {
+		// This close to the start of the tape there is nothing to go back to: the
+		// deck would stop there, without a picture.
+		if (position > start - Seconds(kMinPrerollSeconds) && position > Seconds(kMinPrerollSeconds)) {
 			++m_cues;
 			return Enter(Phase::Reverse, DeckRequest::CueReverse, now);
 		}

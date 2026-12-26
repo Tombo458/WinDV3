@@ -146,7 +146,8 @@ public sealed partial class SettingsView : UserControl
             ExampleText.Text = "(the date format has an invalid % code)";
             return;
         }
-        string example = "capture";
+        string fileBase = CapturePath.FileBase(_settings?.CaptureFolder ?? "") ?? "";
+        string example = fileBase.Length > 0 ? Path.GetFileName(fileBase) : "capture";
         string date = DvEngine.FormatNow(format);
         if (date.Length > 0)
         {

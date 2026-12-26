@@ -107,6 +107,14 @@ class Repairs:
         return best and best[1:]
 
 
+def is_confirmed(frames, number):
+    """Whether the next frame that has a position carries on from this one: if not, it was misread."""
+    for ahead, frame in enumerate(frames[number + 1:number + 6], 1):
+        if frame[2] is not None:
+            return frame[2] == frames[number][2] + ahead
+    return True
+
+
 def merge(files, repairs):
     """For every file, the frames to write: (file, frame, repaired). Also returns what is still missing."""
     outputs = [[] for _ in files]
@@ -120,9 +128,13 @@ def merge(files, repairs):
             elif position is not None:
                 if last is not None:
                     expected = last[1] + last[3] + 1
-                    following = next((f[2] for f in file.frames[number + 1:number + 2]), position + 1)
                     lost = position - expected
-                    if 0 < lost <= 600 * FRAME_SIZES[frame[1]] and following in (None, position + 1):
+                    if lost and not is_confirmed(file.frames, number):
+                        last[3] += 1
+                        outputs[index].append((file, frame, False))
+                        continue
+                    # A longer jump is a part that was skipped on purpose.
+                    if 0 < lost <= 600 * FRAME_SIZES[frame[1]]:
                         for wanted in range(expected, position):
                             repair = repairs.get(wanted, (last[2], recorded))
                             if repair is None:
@@ -136,11 +148,6 @@ def merge(files, repairs):
                                 if not known or abs(when - last[2]) <= abs(when - recorded):
                                     target = last[0]
                             outputs[target].append((source, found, True))
-                    elif lost > 0:
-                        # A misread position, unless the next frame confirms it.
-                        last[3] += 1
-                        outputs[index].append((file, frame, False))
-                        continue
                 last = [index, position, recorded, 0]
             outputs[index].append((file, frame, False))
     return outputs, missing

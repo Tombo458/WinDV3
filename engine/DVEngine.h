@@ -31,6 +31,9 @@ public:
 	virtual void OnDVTimeChanged() = 0;
 	// A worker failed; fetch the message with DVEngine::TakeError().
 	virtual void OnError() = 0;
+	// Something is wrong with a captured file, but the engine carries on; fetch
+	// the message with DVEngine::GetFileProblem().
+	virtual void OnFileProblem() = 0;
 
 protected:
 	~DVEngineEvents() = default;
@@ -104,6 +107,7 @@ public:
 	StopReason GetStopReason() const { return m_stopReason; }
 	// Returns and clears the last error reported by a worker thread.
 	std::wstring TakeError();
+	std::wstring GetFileProblem();
 
 	void Destroy();
 
@@ -149,10 +153,11 @@ private:
 	// Throws if it happens too often.
 	void RecoverWriter(const std::wstring& message, long framesInFile);
 	// position: the gap's unique one.
-	void AddGap(const windv::TapeMonitor::Gap& gap, long position, std::time_t recordedAt);
+	void AddGap(const windv::TapeMonitor::Gap& gap, long position, std::time_t recordedAt, bool inClosedFile = false);
 	// The video has stopped (signal: there is a still picture): tries to go on.
 	void ResumeStep(bool signal, windv::CaptureResume::Clock::time_point now);
 	void Reconnect();
+	// Presses Play, unless the user has stopped the capture or the tape.
 	void PlayOn();
 	std::shared_ptr<CDVInput> Input() const;
 	void SetInput(std::shared_ptr<CDVInput> input);
@@ -162,7 +167,7 @@ private:
 	// Keeps the rewinding going, and starts the capture after it.
 	void RewindStep();
 	// Finishes the file and the report of the capture that just ended.
-	void FinishCapture(const std::wstring& reason);
+	void FinishCapture(const std::wstring& reason, bool failed = false);
 	void WriteReport();
 	// Moves Capturing (or Recording) to Finished, recording why.
 	void FinishOnItsOwn(State from, StopReason reason);
@@ -189,6 +194,7 @@ private:
 	std::optional<long> m_lastPosition; // of the last captured frame
 	std::time_t m_lastRecordedAt = 0;
 	std::time_t m_interruptedAt = 0;
+	windv::CaptureResume::Clock::time_point m_interruptedSince; // the same, but no one sets this clock
 	// Likewise: the last capture's missing parts (at unique positions), kept
 	// until the next REC, and the repair of them.
 	windv::TapeMap m_tapeMap;
@@ -199,6 +205,7 @@ private:
 	long m_repairFrames = 0; // missing when the repair started
 	std::optional<windv::TapeRewind> m_rewind;
 	windv::TapeRewind::Clock::time_point m_nextRewindStep;
+	bool m_rewound = false; // this capture began with rewinding, so Play is up to us
 
 	// The capture thread replaces it to connect again, so use Input().
 	std::shared_ptr<CDVInput> m_dvInput;
@@ -209,9 +216,10 @@ private:
 	std::unique_ptr<windv::FrameQueue> m_queue;
 	std::jthread m_thread;
 
-	std::mutex m_mutex; // guards m_target and m_error
+	std::mutex m_mutex; // guards m_target, m_error and m_fileProblem
 	CaptureTarget m_target;
 	std::wstring m_error;
+	std::wstring m_fileProblem;
 
 	std::atomic<long> m_dropped{0};
 	std::atomic<long> m_missing{0};

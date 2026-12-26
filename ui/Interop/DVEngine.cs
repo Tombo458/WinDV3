@@ -62,6 +62,9 @@ public sealed unsafe class DvEngine : IDisposable
     /// <summary>The pipeline failed on a worker thread and has stopped.</summary>
     public event EventHandler<string>? Error;
 
+    /// <summary>A captured file needs attention; the pipeline carries on.</summary>
+    public event EventHandler<string>? FileProblem;
+
     /// <summary>Creates the engine; its preview is a child of <paramref name="parentHwnd"/>. Call on the UI thread.</summary>
     public static DvEngine Create(nint parentHwnd, DispatcherQueue dispatcher)
     {
@@ -121,6 +124,10 @@ public sealed unsafe class DvEngine : IDisposable
                     Error?.Invoke(this, message);
                 }
 
+                break;
+            case NativeEvent.FileProblem:
+                FileProblem?.Invoke(this, NativeMethods.ReadString((buffer, length) =>
+                    NativeMethods.GetFileProblem(_handle, (char*)buffer, length)));
                 break;
         }
     }
@@ -290,10 +297,6 @@ public sealed unsafe class DvEngine : IDisposable
             }
         }
     }
-
-    /// <summary>"D:\dv\tape.04-07-15.00.avi" gives "D:\dv\tape".</summary>
-    public static string CaptureBase(string filename) =>
-        NativeMethods.ReadString((buffer, length) => NativeMethods.CaptureBase(filename, (char*)buffer, length));
 
     public static bool IsValidTimeFormat(string format) => NativeMethods.IsValidTimeFormat(format) != 0;
 

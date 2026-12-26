@@ -85,6 +85,7 @@ typedef enum windv_deck_mode {
 typedef enum windv_event {
 	WINDV_EVENT_DV_TIME_CHANGED = 1, /* status.dvTime changed */
 	WINDV_EVENT_ERROR = 2,           /* a worker failed; call windv_take_error */
+	WINDV_EVENT_FILE_PROBLEM = 3,    /* check a captured file; call windv_get_file_problem */
 } windv_event;
 
 typedef void(WINDV_CALL* windv_event_callback)(void* context, int32_t event);
@@ -165,6 +166,8 @@ WINDV_API void WINDV_CALL windv_get_status(windv_handle engine, windv_status* st
 
 /* The error from the last failed call, or else from a worker; then cleared. */
 WINDV_API int32_t WINDV_CALL windv_take_error(windv_handle engine, wchar_t* buffer, int32_t length);
+/* What was wrong with a captured file, last time. The pipeline carries on. */
+WINDV_API int32_t WINDV_CALL windv_get_file_problem(windv_handle engine, wchar_t* buffer, int32_t length);
 
 /* Stops and releases the pipeline and the device. */
 WINDV_API windv_result WINDV_CALL windv_reset(windv_handle engine);
@@ -190,9 +193,6 @@ WINDV_API windv_result WINDV_CALL windv_record_stop(windv_handle engine);
 WINDV_API windv_result WINDV_CALL windv_parse_command_line(const wchar_t* const* args, int32_t count,
                                                            windv_command_line* result, wchar_t* files, int32_t length,
                                                            int32_t* needed);
-
-/* Capture base name from a filename ("D:\dv\tape.04-07-15.00.avi" -> "D:\dv\tape"). */
-WINDV_API int32_t WINDV_CALL windv_capture_base(const wchar_t* filename, wchar_t* buffer, int32_t length);
 
 /* Validates a strftime-style date format for capture file names. */
 WINDV_API int32_t WINDV_CALL windv_is_valid_time_format(const wchar_t* format);

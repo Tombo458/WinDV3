@@ -19,8 +19,9 @@ public:
 	explicit CaptureReport(std::time_t started) : m_started(started) {}
 
 	// A gap found while the next file to be added was being written. recordedAt is
-	// the camcorder's date and time just after the gap, 0 if unknown.
-	void AddGap(const TapeMonitor::Gap& gap, int frameRate, std::time_t recordedAt);
+	// the camcorder's date and time just after the gap, 0 if unknown. inLastFile:
+	// it is in the file that was added last instead.
+	void AddGap(const TapeMonitor::Gap& gap, int frameRate, std::time_t recordedAt, bool inLastFile = false);
 	void AddFile(std::wstring_view filename);
 	void AddProblem(std::wstring_view problem);
 	// Something that interrupted the capture, which then went on.

@@ -143,7 +143,10 @@ If a VS install is needed: `vs_installer.exe ... --passive` fails with **exit co
 - `native/` (**WinDV.Native**) wraps the engine in a flat C API (`windv_api.h`) for
   `ui/`. The C# app sets `deckFollowsPipeline` (the engine's `m_DVctrl`) only on the
   record tab. On the capture tab it drives the deck itself: REC starts the tape when the
-  *DVControlEnabled* setting is on.
+  *DVControlEnabled* setting is on. So capture code in the engine that must move the
+  tape (resume, repair, rewind) **must not depend on `m_DVctrl`**: it is always off there.
+- "Save to" is a folder (`Services/CapturePath`); the engine still takes a folder plus the
+  start of the file name, and gets the folder's own name for that.
 - `ui/` (**WinDV.UI**, C#, WinUI 3, .NET 10, Windows App SDK, unpackaged and
   self-contained): `Interop/DVEngine` wraps the DLL, and `MainViewModel` holds the
   state, the commands and a 200 ms status poll. `RunAsync` runs one pipeline action at
@@ -173,7 +176,8 @@ in a `CComPtr<CMyFilter>`. The pattern is a raw typed pointer plus a
   `windv_take_error` (`windv_engine::Call`). No exception may cross an export.
 - Worker threads and DirectShow streaming threads must not let exceptions escape.
   Workers catch and call `DVEngine::ReportError`, which fires
-  `DVEngineEvents::OnError`. Pin callbacks (`Receive`, `EndOfStream`) catch everything
+  `DVEngineEvents::OnError`. The UI answers that by rebuilding the pipeline, so a mere
+  problem with a captured file goes through `OnFileProblem` instead. Pin callbacks (`Receive`, `EndOfStream`) catch everything
   and return an HRESULT.
 
 ### Threads

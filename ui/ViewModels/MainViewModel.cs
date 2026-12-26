@@ -39,6 +39,9 @@ public sealed partial class MainViewModel : ObservableObject
     private DvEngine? _engine;
     private EngineStatus _status;
     private bool _exitOnFinish;
+    private string _capturingTo = "";
+    private string _fileProblem = ""; // of this capture, or the last one until REC is pressed again
+    private bool _tapeHeld;           // paused or wound from here
     private bool _suppressToolChange;
 
     public MainViewModel(SettingsStore settings, DispatcherQueue dispatcher)
@@ -48,7 +51,7 @@ public sealed partial class MainViewModel : ObservableObject
         SelectedTool = (Tool)settings.SelectedTool;
         CaptureDevice = settings.CaptureDevice;
         RecordDevice = settings.RecordDevice;
-        CaptureFile = settings.CaptureFile;
+        CaptureFolder = settings.CaptureFolder;
         RecordFiles = settings.RecordFile;
         PreviewVolume = settings.PreviewVolume;
         PreviewMuted = settings.PreviewMuted;
@@ -87,7 +90,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty] public partial string CaptureDevice { get; set; }
     [ObservableProperty] public partial string RecordDevice { get; set; }
-    [ObservableProperty] public partial string CaptureFile { get; set; }
+    [ObservableProperty] public partial string CaptureFolder { get; set; }
     [ObservableProperty] public partial string RecordFiles { get; set; }
 
     [ObservableProperty] public partial string Timecode { get; set; }
@@ -195,6 +198,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         _engine = engine;
         _engine.Error += (_, message) => _ = OnEngineErrorAsync(message);
+        _engine.FileProblem += (_, message) => ReportFileProblem(message);
         _engine.DvTimeChanged += (_, _) => UpdateStatus();
         _deviceWatcher = new DeviceChangeWatcher(_dispatcher);
         _deviceWatcher.Changed += (_, _) => RestartDeviceTimer();
@@ -207,14 +211,20 @@ public sealed partial class MainViewModel : ObservableObject
         _deviceTimer.Stop();
         _deviceWatcher?.Dispose();
         _deviceWatcher = null;
+        StoreChoices();
+        _engine = null;
+    }
+
+    // What is chosen in the main window, for the settings.
+    private void StoreChoices()
+    {
         _settings.SelectedTool = (int)SelectedTool;
         _settings.CaptureDevice = CaptureDevice;
         _settings.RecordDevice = RecordDevice;
-        _settings.CaptureFile = CaptureFile;
+        _settings.CaptureFolder = CaptureFolder;
         _settings.RecordFile = RecordFiles;
         _settings.PreviewVolume = PreviewVolume;
         _settings.PreviewMuted = PreviewMuted;
-        _engine = null;
     }
 
     /// <summary>First start: devices, then the pipeline or the command-line job.</summary>
@@ -232,12 +242,14 @@ public sealed partial class MainViewModel : ObservableObject
         if (commandLine.Mode == CommandLineMode.Capture)
         {
             SelectedTool = Tool.Capture;
-            CaptureFile = commandLine.Files;
+            string files = commandLine.Files.Trim();
+            string? fileBase = files.Length > 0 ? Path.GetFullPath(files) : null;
+            CaptureFolder = Path.GetDirectoryName(fileBase) ?? "";
             _suppressToolChange = false;
             await RunAsync(async () =>
             {
                 await BuildCaptureAsync();
-                await StartCaptureAsync(commandLine.Duration);
+                await StartCaptureAsync(commandLine.Duration, fileBase: fileBase);
             });
         }
         else
@@ -274,8 +286,18 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>The refresh button: also connects, e.g. once another program has let go of the camcorder.</summary>
     [RelayCommand]
-    public async Task RefreshDevicesAsync()
+    private async Task LookForDevicesAsync()
+    {
+        await RefreshDevicesAsync();
+        if (!IsBusy && IsCaptureTool && _engine?.GetStatus().State == EngineState.Idle)
+        {
+            await RunAsync(InitPipelineAsync, resetOnError: false);
+        }
+    }
+
+    private async Task RefreshDevicesAsync()
     {
         if (_engine is null)
         {
@@ -327,6 +349,8 @@ public sealed partial class MainViewModel : ObservableObject
     public void ApplySettings()
     {
         ApplyOptions();
+        StoreChoices();
+        _settings.TrySave(); // now, not only when WinDV is closed normally
         if (!_settings.CheckForUpdates)
         {
             HasUpdate = false;
@@ -396,8 +420,14 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanInstallUpdate))]
     private async Task InstallUpdateAsync()
     {
-        IsUpdating = true;
         UpdateInstallError = "";
+        if (IsTapeInUse)
+        {
+            UpdateInstallError = UpdateWaitsText;
+            return;
+        }
+
+        IsUpdating = true;
         string? installerPath = null;
         try
         {
@@ -412,6 +442,13 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             installerPath = await UpdateInstaller.DownloadAsync(asset.Url);
+            if (IsTapeInUse) // REC was pressed during the download
+            {
+                UpdateInstaller.TryDeleteFile(installerPath);
+                UpdateInstallError = UpdateWaitsText;
+                return;
+            }
+
             UpdateInstaller.LaunchInstaller(installerPath);
             CloseRequested?.Invoke(this, EventArgs.Empty);
         }
@@ -431,6 +468,10 @@ public sealed partial class MainViewModel : ObservableObject
             IsUpdating = false;
         }
     }
+
+    private const string UpdateWaitsText = "The update closes WinDV, and the tape is in use. Try again when it is done.";
+
+    private bool IsTapeInUse => IsCapturing || IsRunningTape || IsRecordingToTape;
 
     private bool CanInstallUpdate() => HasUpdate && IsInstalledCopy && !IsUpdating;
 
@@ -459,7 +500,11 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    partial void OnCaptureFileChanged(string value) => _lastDiskCheck = null;
+    partial void OnCaptureFolderChanged(string value)
+    {
+        _lastDiskCheck = null;
+        _settings.CaptureFolder = value;
+    }
 
     partial void OnCaptureDeviceChanged(string oldValue, string newValue)
     {
@@ -515,6 +560,10 @@ public sealed partial class MainViewModel : ObservableObject
     // running, keeping what was captured so far, and wait for it to come back.
     private async Task DisconnectAsync(EngineState state)
     {
+        // The reset below clears these.
+        string loss = LossText(_status);
+        (bool shown, string title, string text, InfoBarSeverity severity) =
+            (HasError, ErrorTitle, ErrorMessage, ErrorSeverity);
         await RunAsync(async () =>
         {
             if (state is EngineState.Capturing or EngineState.Repairing or EngineState.Rewinding)
@@ -529,6 +578,11 @@ public sealed partial class MainViewModel : ObservableObject
         {
             return; // stopping failed: that message says more
         }
+        if (state == EngineState.Finished && shown)
+        {
+            ShowMessage(title, text, severity); // how the capture went matters more
+            return;
+        }
 
         string message = state switch
         {
@@ -539,6 +593,14 @@ public sealed partial class MainViewModel : ObservableObject
             _ when IsCaptureTool => "Turn it back on and WinDV reconnects by itself.",
             _ => "Turn it back on before recording to tape.",
         };
+        if (state == EngineState.Capturing)
+        {
+            if (loss.Length > 0)
+            {
+                message += $" Not everything arrived: {loss}. The report next to the files says where.";
+            }
+            message += ProblemNote();
+        }
         bool interrupted = state is EngineState.Capturing or EngineState.Recording;
         ShowMessage("The camcorder was disconnected", message,
             interrupted ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
@@ -558,6 +620,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (IsCaptureTool)
         {
             await Engine.TransportAsync(DeckCommand.Play);
+            _tapeHeld = false;
             return;
         }
         switch (_status.State)
@@ -579,7 +642,9 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (IsCaptureTool)
         {
+            bool plays = _status.DeckMode == DeckMode.Paused; // Pause again plays on
             await Engine.TransportAsync(DeckCommand.Pause);
+            _tapeHeld = !plays;
             return;
         }
         switch (_status.State)
@@ -614,10 +679,16 @@ public sealed partial class MainViewModel : ObservableObject
     });
 
     [RelayCommand(CanExecute = nameof(CanWind))]
-    private Task FastForwardAsync() => RunAsync(() => Engine.TransportAsync(DeckCommand.FastForward));
+    private Task FastForwardAsync() => WindAsync(DeckCommand.FastForward);
 
     [RelayCommand(CanExecute = nameof(CanWind))]
-    private Task RewindAsync() => RunAsync(() => Engine.TransportAsync(DeckCommand.Rewind));
+    private Task RewindAsync() => WindAsync(DeckCommand.Rewind);
+
+    private Task WindAsync(DeckCommand command) => RunAsync(async () =>
+    {
+        await Engine.TransportAsync(command);
+        _tapeHeld = true;
+    });
 
     [RelayCommand(CanExecute = nameof(CanRec))]
     private Task RecAsync() => RunAsync(async () =>
@@ -705,19 +776,27 @@ public sealed partial class MainViewModel : ObservableObject
         await Engine.BuildCaptureAsync(CaptureDevice);
     }
 
-    private async Task StartCaptureAsync(long duration, bool fromStart = false)
+    // fileBase: folder and start of the file name, if not the ones from "Save to".
+    private async Task StartCaptureAsync(long duration, bool fromStart = false, string? fileBase = null)
     {
-        string fileBase = CaptureFile.Trim();
-        if (fileBase.Length == 0)
+        if (string.IsNullOrWhiteSpace(CaptureFolder) && fileBase is null)
         {
             throw new EngineException("Choose where to save the capture first.");
         }
+
+        fileBase ??= CapturePath.FileBase(CaptureFolder) ?? throw new EngineException(
+            @"""Save to"" must be a whole folder, such as D:\Video\Holiday. You can choose one with Browse.");
+        _capturingTo = Path.GetDirectoryName(Path.GetFullPath(fileBase)) ?? "";
 
         if (!fromStart && _settings.DeckControl && CanControlDeckNow() && !IsTapeMoving())
         {
             await Engine.TransportAsync(DeckCommand.Play);
         }
 
+        _tapeHeld = false;
+        _fileProblem = "";
+        StoreChoices();
+        _settings.TrySave();
         await Engine.CaptureStartAsync(fileBase, _settings.DateTimeFormat, _settings.SuffixDigits, duration,
             fromStart);
     }
@@ -810,6 +889,16 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Shows a failure outside the pipeline, such as a dialog that didn't open.</summary>
     public void ReportProblem(string message) => ShowError(message);
 
+    private void ReportFileProblem(string message)
+    {
+        _fileProblem = message;
+        bool finished = HasError && _lastState == EngineState.Finished; // "Capture finished" is already there
+        ShowMessage(finished ? ErrorTitle : "Check the captured files", finished ? $"{ErrorMessage} {message}" : message,
+            InfoBarSeverity.Warning);
+    }
+
+    private string ProblemNote() => _fileProblem.Length > 0 ? $" {_fileProblem}" : "";
+
     private void ShowError(string message) =>
         ShowMessage("Something went wrong", message, InfoBarSeverity.Error);
 
@@ -826,7 +915,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void AnnounceStop(StopReason reason)
     {
         if ((reason is StopReason.SignalLost or StopReason.TapeStopped) && _settings.AutoRepair && !_exitOnFinish &&
-            _status.Repairable > 0 && _status.CanControlDeck)
+            !_tapeHeld && _status.Repairable > 0 && _status.CanControlDeck)
         {
             string loss = LossText(_status);
             _ = StartAutoRepairAsync(loss);
@@ -848,15 +937,15 @@ public sealed partial class MainViewModel : ObservableObject
                     InfoBarSeverity.Warning);
                 break;
             case StopReason.RepairDone:
-                ShowMessage("Repair finished", _status.Missing > 0
+                ShowMessage("Repair finished", (_status.Missing > 0
                         ? $"Some frames could not be read from the tape: {LossText(_status)}. The report says where."
                         : "All missing parts were captured again. Keep the files with 'repair' in the name " +
-                          "together with the others.",
+                          "together with the others.") + ProblemNote(),
                     LossSeverity());
                 break;
             case StopReason.RepairFailed:
                 ShowMessage("Repair stopped", "The camcorder did not follow, or it took too long. Still missing: " +
-                    $"{LossText(_status)}. Your capture is saved; the report says what is missing.",
+                    $"{LossText(_status)}. Your capture is saved; the report says what is missing." + ProblemNote(),
                     InfoBarSeverity.Warning);
                 break;
             case StopReason.SignalLost:
@@ -871,7 +960,7 @@ public sealed partial class MainViewModel : ObservableObject
             case StopReason.DiskFull:
                 ShowMessage("Capture stopped: the disk is almost full",
                     "The capture was stopped and the file saved before the disk filled up. Free up some space, " +
-                    "or choose another drive, then press REC to continue.", InfoBarSeverity.Warning);
+                    "or choose another drive, then press REC to continue." + ProblemNote(), InfoBarSeverity.Warning);
                 break;
         }
     }
@@ -882,21 +971,21 @@ public sealed partial class MainViewModel : ObservableObject
         if (!HasError)
         {
             ShowMessage("Repairing", $"The capture is saved, but not everything arrived: {loss}. WinDV is now " +
-                "running the tape back to capture those parts again. Press Stop to end this.",
-                InfoBarSeverity.Informational);
+                "running the tape back to capture those parts again. Press Stop to end this." + ProblemNote(),
+                _fileProblem.Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
         }
     }
 
     private string LossNote()
     {
         string loss = LossText(_status);
-        return loss.Length > 0
+        return (loss.Length > 0
             ? $" Not everything arrived: {loss}. The report next to the files says where."
-            : " No missing frames were found.";
+            : " No missing frames were found.") + ProblemNote();
     }
 
     private InfoBarSeverity LossSeverity() =>
-        LossText(_status).Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success;
+        LossText(_status).Length + _fileProblem.Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success;
 
     // What this capture lost, or the last one until REC is pressed again; "" if nothing.
     private static string LossText(EngineStatus s)
@@ -996,7 +1085,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (s.Counter > 0)
         {
             double ticksPerFrame = (double)s.Time / s.Counter;
-            long remainingFrames = Math.Max(0, max - s.FileFrameCount);
+            long remainingFrames = (long)Math.Max(0, max - s.FileFrameCount) * Math.Max(_settings.EveryNth, 1);
             text += $" · ~{FormatFileEta(TimeSpan.FromTicks((long)(ticksPerFrame * remainingFrames)))} left";
         }
         FileFrameText = text;
@@ -1028,7 +1117,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         EngineState.CapturePaused => "Live. Press REC to capture.",
         EngineState.Capturing when s.IsResuming => "The video stopped: waiting for it to go on",
-        EngineState.Capturing => "Capturing to disk",
+        EngineState.Capturing => $"Capturing to {_capturingTo}",
         EngineState.Rewinding => "Rewinding to the start of the tape, then capturing",
         EngineState.Repairing => $"Repairing missing parts: {s.RepairStretch} of {s.RepairStretches}",
         EngineState.RecordPaused => "Ready. Press Play to record to tape.",
@@ -1075,7 +1164,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         _lastDiskCheck = now;
 
-        long? free = FreeBytesFor(CaptureFile.Trim());
+        long? free = FreeBytesFor(CapturePath.Clean(CaptureFolder));
         if (free is null)
         {
             DiskText = "";
@@ -1090,12 +1179,11 @@ public sealed partial class MainViewModel : ObservableObject
     // Matches windv::kDiskReserveBytes: the engine stops capturing below it.
     private const long ReserveBytes = 256L * 1024 * 1024;
 
-    private static long? FreeBytesFor(string fileBase)
+    private static long? FreeBytesFor(string folder)
     {
         try
         {
-            string full = Path.GetFullPath(fileBase.Length > 0 ? fileBase : ".");
-            string? dir = Path.GetDirectoryName(full) ?? full;
+            string? dir = Path.GetFullPath(folder.Length > 0 ? folder : ".");
             // The capture folder may not exist yet; ask about the nearest one that does.
             while (dir is not null && !Directory.Exists(dir))
             {

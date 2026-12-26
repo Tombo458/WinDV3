@@ -3,7 +3,6 @@
 #include "DShowBase.h"
 #include "windv_api.h"
 
-#include "CaptureNaming.h"
 #include "CommandLine.h"
 #include "DShowError.h"
 #include "DVDevice.h"
@@ -115,18 +114,19 @@ struct windv_engine final : private DVEngineEvents {
 		SetWindowPos(m_preview, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 	}
 
+	// Engine thread, between tasks: refresh what the UI polls, and keep the
+	// display (and while tape runs, the machine) awake.
+	void Tick();
+
 	std::unique_ptr<EngineThread> m_thread;
 	std::unique_ptr<DVEngine> m_engine; // created, used and destroyed on m_thread
 
 private:
 	static LRESULT CALLBACK PreviewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 
-	// Engine thread, between tasks: refresh what the UI polls, and keep the
-	// display (and while tape runs, the machine) awake.
-	void Tick();
-
 	void OnDVTimeChanged() override { Notify(WINDV_EVENT_DV_TIME_CHANGED); }
 	void OnError() override { Notify(WINDV_EVENT_ERROR); }
+	void OnFileProblem() override { Notify(WINDV_EVENT_FILE_PROBLEM); }
 
 	void Notify(windv_event event)
 	{
@@ -312,7 +312,20 @@ WINDV_API std::int32_t WINDV_CALL windv_take_error(windv_handle engine, wchar_t*
 	if (!engine) {
 		return 0;
 	}
-	return CopyOut(engine->TakeError(), buffer, length);
+	const std::wstring message = engine->TakeError();
+	const std::int32_t needed = CopyOut(message, buffer, length);
+	if (needed > length) {
+		engine->SetError(message); // for the next call, with a bigger buffer
+	}
+	return needed;
+}
+
+WINDV_API std::int32_t WINDV_CALL windv_get_file_problem(windv_handle engine, wchar_t* buffer, std::int32_t length)
+{
+	if (!engine) {
+		return 0;
+	}
+	return CopyOut(engine->m_engine ? engine->m_engine->GetFileProblem() : std::wstring(), buffer, length);
 }
 
 WINDV_API windv_result WINDV_CALL windv_reset(windv_handle engine)
@@ -328,7 +341,10 @@ WINDV_API windv_result WINDV_CALL windv_build_capture(windv_handle engine, const
 	if (!engine || !device) {
 		return WINDV_INVALID_ARGUMENT;
 	}
-	return engine->Call([&](DVEngine& e) { e.BuildCapturing(device); });
+	return engine->Call([&](DVEngine& e) {
+		e.BuildCapturing(device);
+		engine->Tick(); // the caller may ask straight away whether the deck can be controlled
+	});
 }
 
 WINDV_API windv_result WINDV_CALL windv_capture_start(windv_handle engine, const wchar_t* fileBase,
@@ -428,11 +444,6 @@ WINDV_API windv_result WINDV_CALL windv_parse_command_line(const wchar_t* const*
 	return *needed > length ? WINDV_BUFFER_TOO_SMALL : WINDV_OK;
 }
 
-WINDV_API std::int32_t WINDV_CALL windv_capture_base(const wchar_t* filename, wchar_t* buffer, std::int32_t length)
-{
-	return CopyOut(windv::CaptureBaseFromFilename(Arg(filename)), buffer, length);
-}
-
 WINDV_API std::int32_t WINDV_CALL windv_is_valid_time_format(const wchar_t* format)
 {
 	return windv::IsValidTimeFormat(Arg(format)) ? 1 : 0;
@@ -440,5 +451,5 @@ WINDV_API std::int32_t WINDV_CALL windv_is_valid_time_format(const wchar_t* form
 
 WINDV_API std::int32_t WINDV_CALL windv_format_now(const wchar_t* format, wchar_t* buffer, std::int32_t length)
 {
-	return CopyOut(windv::FormatTime(Arg(format), std::time(nullptr)), buffer, length);
+	return CopyOut(windv::FormatFileTime(Arg(format), std::time(nullptr)), buffer, length);
 }

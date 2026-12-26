@@ -32,6 +32,16 @@ TEST_CASE("Default WinDV formats are valid and format as expected")
 	CHECK(FormatTime(L"~%y", t) == L"~04");
 }
 
+TEST_CASE("A date for a file name has no characters that a file name can't have")
+{
+	const std::time_t t = MakeLocal(2004, 7, 15, 13, 45, 30);
+	CHECK(FormatFileTime(L"%H:%M", t) == L"13-45");
+	CHECK(FormatFileTime(L"%T", t) == L"13-45-30");
+	CHECK(FormatFileTime(L"a\\b/c*d?e\"f<g>h|i", t) == L"a-b-c-d-e-f-g-h-i");
+	CHECK(FormatFileTime(L"~%y-%m-%d_%H-%M", t) == L"~04-07-15_13-45");
+	CHECK(FormatFileTime(L"%Q", t).empty());
+}
+
 TEST_CASE("Empty format gives an empty string")
 {
 	CHECK(FormatTime(L"", 0).empty());

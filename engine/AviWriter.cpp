@@ -24,7 +24,7 @@ std::wstring NextCaptureFilename(const std::wstring& base, const std::wstring& d
 	if (tim <= 0) {
 		tim = std::time(nullptr);
 	}
-	const std::wstring stem = windv::CaptureStem(base, windv::FormatTime(dtformat, tim));
+	const std::wstring stem = windv::CaptureStem(base, windv::FormatFileTime(dtformat, tim));
 
 	std::vector<std::wstring> existing;
 	for (const FoundFile& file : FindFiles(windv::CaptureSearchPattern(stem))) {

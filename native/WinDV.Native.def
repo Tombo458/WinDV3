@@ -7,6 +7,7 @@ EXPORTS
 	windv_set_options
 	windv_get_status
 	windv_take_error
+	windv_get_file_problem
 	windv_reset
 	windv_build_capture
 	windv_capture_start
@@ -17,6 +18,5 @@ EXPORTS
 	windv_record_start
 	windv_record_stop
 	windv_parse_command_line
-	windv_capture_base
 	windv_is_valid_time_format
 	windv_format_now

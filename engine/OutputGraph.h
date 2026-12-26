@@ -12,6 +12,9 @@ public:
 	COutputGraph(const CMediaType& type, int queueDepth = 0);
 	~COutputGraph() override;
 
+	// Stops at once: a HandleFrame() waiting on another thread fails.
+	void Abort();
+
 	void HandleFrame(REFERENCE_TIME duration, std::span<const BYTE> frame) override;
 
 protected:
