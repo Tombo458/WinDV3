@@ -395,8 +395,8 @@ void DVEngine::Transport(windv::DeckCommand command)
 {
 	using windv::DeckCommand;
 	if (const auto input = Input()) {
-		const bool plays = command == DeckCommand::Play ||
-		                   (command == DeckCommand::Pause && input->Mode() == windv::DeckMode::Paused);
+		const bool plays =
+		    command == DeckCommand::Play || (command == DeckCommand::Pause && input->Mode() == windv::DeckMode::Paused);
 		m_tapeHeld = !plays;
 		input->Command(command);
 	}

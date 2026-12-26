@@ -16,8 +16,8 @@ public:
 	~CAVIWriter() override;
 
 	struct Result {
-		std::wstring filename; // the finished file, with its folder
-		std::wstring problem;  // what went wrong if the file may need attention, or ""
+		std::wstring filename;             // the finished file, with its folder
+		std::wstring problem;              // what went wrong if the file may need attention, or ""
 		std::optional<DShowError> failure; // writing it failed: its end is missing
 	};
 

@@ -81,8 +81,8 @@ TEST_CASE("Without video from a playing deck, the connection is made again")
 {
 	CaptureResume resume;
 	const Run run = Stall(resume, DeckMode::Playing, false);
-	CHECK(run.actions == std::vector<Action>{Action::Play, Action::Restart, Action::Reconnect, Action::Reconnect,
-	                                         Action::Reconnect});
+	CHECK(run.actions ==
+	      std::vector<Action>{Action::Play, Action::Restart, Action::Reconnect, Action::Reconnect, Action::Reconnect});
 	CHECK(run.took < 90s);
 }
 
