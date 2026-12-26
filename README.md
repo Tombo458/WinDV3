@@ -1,6 +1,4 @@
-# WinDV 2
-
-[![Build](https://github.com/mak0t0san/WinDV2/actions/workflows/build.yml/badge.svg)](https://github.com/mak0t0san/WinDV2/actions/workflows/build.yml)
+# WinDV 3
 
 A small Windows tool for moving DV video between a camcorder and disk over FireWire
 (IEEE 1394):
@@ -12,28 +10,35 @@ A small Windows tool for moving DV video between a camcorder and disk over FireW
 
 ![WinDV 2 playing a tape from a DV camcorder, with the transport controls and capture settings](docs/screenshot.png)
 
-WinDV 2 is by Makoto, <https://github.com/mak0t0san/WinDV2>.
+WinDV 3 is a modified version of **WinDV 2 by Makoto**
+(<https://github.com/mak0t0san/WinDV2>), which is based on the original WinDV by Petr
+Mourek. For general use, get WinDV 2 from there. This version is about not losing
+frames on slow computers, and about knowing it when that happens anyway.
+
+## What's different from WinDV 2.6
+
+- The capture buffer holds 30 seconds of video instead of 4 (about 110 MB of memory).
+- Every capture leaves a report next to its files (`<name>.report.<date>.txt`), with the
+  frames that are missing according to the timecode on the tape, and where. The status
+  bar shows the count during the capture and after it.
+- Capture stops by itself when the tape has stood still for 30 seconds, or has been
+  blank for 2 minutes. You can change this or turn it off in Settings.
+- Pressing Stop no longer throws away the frames that were still in the buffer.
+- Errors while closing a file are reported, and a file that is briefly locked by another
+  program no longer ends the capture.
+- The folder to save to is created if it isn't there, and Browse asks for that folder.
 
 ## Download
 
-Go to the **[latest release](https://github.com/mak0t0san/WinDV2/releases/latest)** and pick
-one file:
+Get the zip from the **[latest release](https://github.com/Tombo458/WinDV3/releases/latest)**:
+`x64` for 64-bit Windows, `x86` for 32-bit Windows (it works on both). Right-click it,
+choose *Extract All...*, then run `WinDV.exe` in the extracted folder. The `app` folder
+next to it holds the rest of the program and must stay there. There is no installer.
 
-- **`WinDV-x.y.z-x64-Setup.exe`** is the right choice for most people. Run it and
-  **WinDV 2** appears in the Start menu. It installs for your user account only, so it doesn't ask
-  for administrator rights, and you can remove it from *Settings > Apps*.
-- **`WinDV-x.y.z-x64-portable.zip`** needs no installing. Right-click the zip, choose
-  *Extract All...*, then run `WinDV.exe` in the extracted folder. (The `app` folder next
-  to it holds the rest of the program and must stay there.)
+At most once a day, WinDV asks GitHub for the number of the latest release and nothing
+else. You can turn this off in Settings.
 
-The `x86` files are only for 32-bit Windows.
-
-WinDV tells you when a new version is out. At most once a day, it asks GitHub for the
-number of the latest release and nothing else, and it never downloads anything by
-itself. You can turn this off in Settings.
-
-The downloads are not code-signed, so Windows may show *"Windows protected your PC"*
-the first time. Click **More info**, then **Run anyway**.
+The program is not code-signed, so Windows or a virus scanner may warn about it.
 
 ## Thanks
 

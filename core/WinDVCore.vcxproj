@@ -88,18 +88,22 @@
   <ItemGroup>
     <ClCompile Include="CaptureGuards.cpp" />
     <ClCompile Include="CaptureNaming.cpp" />
+    <ClCompile Include="CaptureReport.cpp" />
     <ClCompile Include="CommandLine.cpp" />
     <ClCompile Include="DVTimecode.cpp" />
     <ClCompile Include="FrameQueue.cpp" />
+    <ClCompile Include="TapeMonitor.cpp" />
     <ClCompile Include="TimeFormat.cpp" />
     <ClCompile Include="TransportLogic.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CaptureGuards.h" />
     <ClInclude Include="CaptureNaming.h" />
+    <ClInclude Include="CaptureReport.h" />
     <ClInclude Include="CommandLine.h" />
     <ClInclude Include="DVTimecode.h" />
     <ClInclude Include="FrameQueue.h" />
+    <ClInclude Include="TapeMonitor.h" />
     <ClInclude Include="TimeFormat.h" />
     <ClInclude Include="TransportLogic.h" />
   </ItemGroup>

@@ -14,7 +14,6 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace {
 
 constexpr wchar_t kPreviewClass[] = L"WinDVPreview";
-constexpr std::int32_t kQueueCapacity = 100;
 
 // Copies text into a caller's buffer; returns the length needed including the
 // null, and writes nothing if the buffer is too small.
@@ -98,6 +97,8 @@ struct windv_engine final : private DVEngineEvents {
 			status->framesReceived = m_engine->GetFramesReceived();
 			status->stopReason = static_cast<std::int32_t>(m_engine->GetStopReason());
 			status->fileFrameCount = m_engine->GetFileFrameCount();
+			status->missing = m_engine->GetMissing();
+			status->gaps = m_engine->GetGaps();
 		}
 	}
 
@@ -168,7 +169,6 @@ windv_engine::windv_engine(HWND parent, windv_event_callback callback, void* con
 
 	m_status.counter = -1;
 	m_status.time = -1;
-	m_status.queueCapacity = kQueueCapacity;
 
 	m_thread = std::make_unique<EngineThread>([this] { Tick(); });
 	m_thread->Invoke([this] {
@@ -197,7 +197,7 @@ void windv_engine::Tick()
 	status.deckMode = static_cast<std::int32_t>(m_engine->GetDeckMode());
 	status.canControlDeck = m_engine->CanControlDeck() ? 1 : 0;
 	status.queueLoad = static_cast<std::int32_t>(m_engine->GetQueueLoad());
-	status.queueCapacity = kQueueCapacity;
+	status.queueCapacity = static_cast<std::int32_t>(m_engine->GetQueueCapacity());
 	{
 		std::scoped_lock lock(m_mutex);
 		m_status = status;

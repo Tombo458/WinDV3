@@ -305,38 +305,31 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         }
     }
 
+    // Chooses the folder; the name part of "Save to" stays as it is. The save
+    // dialog used before (FileSavePicker) did nothing in the published app.
     private async void BrowseCapture_Click(object sender, RoutedEventArgs e)
-    {
-        var picker = new FileSavePicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
-        picker.FileTypeChoices.Add("AVI video", [".avi"]);
-        string current = ViewModel.CaptureFile.Trim();
-        picker.SuggestedFileName = current.Length > 0 ? Path.GetFileName(current) : "capture";
-        InitializeWithWindow.Initialize(picker, _hwnd);
-
-        StorageFile? file = await picker.PickSaveFileAsync();
-        if (file is null)
-        {
-            return;
-        }
-
-        // The picker creates an empty placeholder file; captures get their own names.
-        await DeletePlaceholderAsync(file);
-        TrySetWorkingDirectory(Path.GetDirectoryName(file.Path) ?? ".");
-        ViewModel.CaptureFile = DvEngine.CaptureBase(file.Path);
-    }
-
-    private static async Task DeletePlaceholderAsync(StorageFile file)
     {
         try
         {
-            var properties = await file.GetBasicPropertiesAsync();
-            if (properties.Size == 0)
+            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, _hwnd);
+
+            StorageFolder? folder = await picker.PickSingleFolderAsync();
+            if (folder is null)
             {
-                await file.DeleteAsync();
+                return;
             }
+
+            string name = Path.GetFileName(ViewModel.CaptureFile.Trim());
+            TrySetWorkingDirectory(folder.Path);
+            ViewModel.CaptureFile = Path.Combine(folder.Path, name.Length > 0 ? name : "capture");
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception exception)
         {
+            // Nothing awaits this handler, so say it here or it is lost.
+            ViewModel.ReportProblem($"Can't open the folder dialog: {exception.Message} You can also type the " +
+                                    "folder, or drop one on this window.");
         }
     }
 

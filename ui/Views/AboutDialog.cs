@@ -6,7 +6,8 @@ namespace WinDV.Views;
 
 internal static class AboutDialog
 {
-    public const string ProjectUrl = "https://github.com/mak0t0san/WinDV2";
+    public const string ProjectUrl = "https://github.com/Tombo458/WinDV3";
+    private const string WinDV2Url = "https://github.com/mak0t0san/WinDV2";
     private const string OriginalUrl = "http://windv.mourek.cz/";
 
     public static ContentDialog Create()
@@ -21,10 +22,12 @@ internal static class AboutDialog
         version.Inlines.Add(new Run
         {
             Text = $"WinDV {typeof(AboutDialog).Assembly.GetName().Version?.ToString(3)} " +
-                   $"({(Environment.Is64BitProcess ? "64-bit" : "32-bit")}) by Makoto, 2026",
+                   $"({(Environment.Is64BitProcess ? "64-bit" : "32-bit")}), a modified version of WinDV 2 by Makoto",
         });
         version.Inlines.Add(new LineBreak());
-        version.Inlines.Add(Link(ProjectUrl, "github.com/mak0t0san/WinDV2"));
+        version.Inlines.Add(Link(ProjectUrl, "github.com/Tombo458/WinDV3"));
+        version.Inlines.Add(new LineBreak());
+        version.Inlines.Add(Link(WinDV2Url, "github.com/mak0t0san/WinDV2"));
         text.Blocks.Add(version);
 
         var thanks = new Paragraph { Margin = new Thickness(0, 12, 0, 0) };

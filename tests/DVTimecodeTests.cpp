@@ -33,6 +33,17 @@ std::vector<std::uint8_t> MakeFrame(std::size_t size, std::size_t seq = 0)
 	return frame;
 }
 
+// A frame holding only a tape position; the arguments are the pack's BCD bytes.
+std::vector<std::uint8_t> MakePositionFrame(std::size_t size, std::uint8_t hour, std::uint8_t min, std::uint8_t sec,
+                                            std::uint8_t frames, std::size_t seq = 0)
+{
+	std::vector<std::uint8_t> frame(size, 0xff);
+	const std::size_t offset = PackOffset(seq, 1, 0);
+	PutPack(frame, offset, 0x13, sec, min, hour);
+	frame[offset + 1] = frames;
+	return frame;
+}
+
 std::tm ToLocal(std::time_t t)
 {
 	std::tm tm{};
@@ -117,4 +128,39 @@ TEST_CASE("Frames without usable timestamps are rejected")
 		frame[PackOffset(0, 1, 2) + 3] = 0x00;
 		CHECK_FALSE(GetDVRecordingTime(frame).has_value());
 	}
+}
+
+TEST_CASE("The tape position is counted in frames")
+{
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizePAL, 0x00, 0x00, 0x00, 0x00)) == 0);
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizePAL, 0x01, 0x02, 0x03, 0x24)) == 3723 * 25 + 24);
+	// The upper bits of each byte are flags.
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizePAL, 0xc1, 0x82, 0x83, 0xe4)) == 3723 * 25 + 24);
+	// Non-drop-frame NTSC.
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizeNTSC, 0x00, 0x01, 0x00, 0x00)) == 1800);
+}
+
+TEST_CASE("Drop-frame timecode still goes up by one per frame")
+{
+	// 0:00:59;29 is followed by 0:01:00;02, and 0:09:59;29 by 0:10:00;00.
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizeNTSC, 0x00, 0x00, 0x59, 0x69)) == 1799);
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizeNTSC, 0x00, 0x01, 0x00, 0x42)) == 1800);
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizeNTSC, 0x00, 0x09, 0x59, 0x69)) == 17981);
+	CHECK(GetDVTapePosition(MakePositionFrame(kDVFrameSizeNTSC, 0x00, 0x10, 0x00, 0x40)) == 17982);
+}
+
+TEST_CASE("A damaged copy of the tape position is skipped")
+{
+	auto frame = MakePositionFrame(kDVFrameSizePAL, 0x00, 0x00, 0x10, 0x05, 3);
+	PutPack(frame, PackOffset(0, 1, 0), 0x13, 0xff, 0xff, 0xff);
+	CHECK(GetDVTapePosition(frame) == 255);
+}
+
+TEST_CASE("Frames without a usable tape position are rejected")
+{
+	CHECK_FALSE(GetDVTapePosition(std::vector<std::uint8_t>(kDVFrameSizePAL, 0xff)).has_value());
+	CHECK_FALSE(GetDVTapePosition(MakeFrame(kDVFrameSizePAL)).has_value()); // only a date
+	CHECK_FALSE(GetDVTapePosition(MakePositionFrame(kDVFrameSizePAL, 0x00, 0x00, 0x00, 0x25)).has_value());
+	CHECK_FALSE(GetDVTapePosition(MakePositionFrame(kDVFrameSizePAL, 0x00, 0x60, 0x00, 0x00)).has_value());
+	CHECK_FALSE(GetDVTapePosition({}).has_value());
 }

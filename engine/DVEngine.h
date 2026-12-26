@@ -8,6 +8,7 @@
 #pragma once
 
 #include "DShowBase.h"
+#include "CaptureReport.h"
 #include "FrameInterfaces.h"
 #include "FrameQueue.h"
 #include "TransportLogic.h"
@@ -35,7 +36,7 @@ class DVEngine : private CFrameHandler {
 public:
 	enum State { Idle, RecordPaused, Recording, CapturePaused, Capturing, Finished };
 	// Why the pipeline reached Finished on its own.
-	enum class StopReason { None, Duration, EndOfFiles, SignalLost, DiskFull };
+	enum class StopReason { None, Duration, EndOfFiles, SignalLost, DiskFull, TapeStopped };
 
 	explicit DVEngine(DVEngineEvents* events);
 	~DVEngine() override;
@@ -53,7 +54,8 @@ public:
 	std::atomic<int> m_previewVolume{100};
 	std::atomic<bool> m_previewMuted{false};
 	// Capture: stop (and finish the file) after this many seconds without a DV
-	// signal, e.g. at the end of the tape. 0 keeps waiting.
+	// signal or with the tape standing still, e.g. at the end of the tape. 0
+	// keeps waiting.
 	std::atomic<int> m_signalLossSeconds{0};
 
 	// The window the preview is drawn into; takes effect at the next Build*().
@@ -62,8 +64,13 @@ public:
 	void ResizePreview();
 
 	State GetState() const { return m_state; }
+	// Losses in this capture, or in the last one until REC is pressed again:
+	// frames the driver dropped, and frames missing by the tape's own timecode.
 	long GetDropped() const { return m_dropped; }
+	long GetMissing() const { return m_missing; }
+	long GetGaps() const { return m_gaps; }
 	std::size_t GetQueueLoad() const;
+	std::size_t GetQueueCapacity() const;
 	long GetCounter() const { return m_counter; }
 	// Frames written to the file currently being captured; -1 when idle.
 	long GetFileFrameCount() const { return m_fileFrameCount; }
@@ -109,6 +116,9 @@ private:
 	void CaptureLoop();
 	void RecordLoop();
 	void FinishWriter();
+	// Finishes the file and the report of the capture that just ended.
+	void FinishCapture(const std::wstring& reason);
+	void WriteReport();
 	// Moves Capturing (or Recording) to Finished, recording why.
 	void FinishOnItsOwn(State from, StopReason reason);
 	void ReportError(const std::wstring& message);
@@ -121,7 +131,11 @@ private:
 	std::atomic<State> m_state{Idle};
 
 	std::unique_ptr<CAVIJoiner> m_aviJoiner;
-	std::unique_ptr<CAVIWriter> m_aviWriter; // only touched by the capture thread
+	// Only touched by the capture thread.
+	std::unique_ptr<CAVIWriter> m_aviWriter;
+	std::optional<windv::CaptureReport> m_report;
+	std::wstring m_reportFile;
+
 	std::unique_ptr<CDVInput> m_dvInput;
 	std::unique_ptr<CDVOutput> m_dvOutput;
 	std::unique_ptr<CMonitor> m_monitor;
@@ -133,6 +147,13 @@ private:
 	std::wstring m_error;
 
 	std::atomic<long> m_dropped{0};
+	std::atomic<long> m_missing{0};
+	std::atomic<long> m_gaps{0};
+	// Goes up with every REC, so the capture thread can tell two captures apart.
+	std::atomic<long> m_session{0};
+	// Frames received when capture was stopped: the ones still in the queue
+	// belong to the capture and are written before it ends.
+	std::atomic<long> m_captureUntil{0};
 	std::atomic<long> m_counter{-1};
 	std::atomic<long> m_fileFrameCount{-1};
 	std::atomic<REFERENCE_TIME> m_time{-1};

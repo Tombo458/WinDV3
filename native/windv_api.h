@@ -98,6 +98,8 @@ typedef struct windv_status {
 	int32_t framesReceived; /* frames from the source since the pipeline was built */
 	int32_t stopReason;     /* windv_stop_reason: why state became WINDV_FINISHED */
 	int32_t fileFrameCount; /* frames written to the current file; -1 when idle */
+	int32_t missing;        /* frames missing from this capture by the tape's own timecode */
+	int32_t gaps;           /* the number of places where they are missing */
 	int64_t time;           /* position in 100 ns units; -1 when idle */
 	int64_t dvTime;         /* camcorder recording time (time_t, local); 0 if unknown */
 } windv_status;
@@ -109,7 +111,7 @@ typedef struct windv_options {
 	int32_t everyNth;               /* capture: keep every Nth frame */
 	int32_t recordPreview;          /* record: show the picture */
 	int32_t deckFollowsPipeline;    /* the deck plays/pauses/records with capture and record */
-	int32_t signalLossSeconds;      /* capture: stop after N s without a DV signal; 0 = never */
+	int32_t signalLossSeconds;      /* capture: stop N s after the signal or the tape stops; 0 = never */
 	int32_t previewVolume;          /* preview: 0-100 */
 	int32_t previewMuted;           /* preview: mute the audio */
 } windv_options;
@@ -121,6 +123,7 @@ typedef enum windv_stop_reason {
 	WINDV_STOP_END_OF_FILES = 2, /* record: all files sent to tape */
 	WINDV_STOP_SIGNAL_LOST = 3,  /* capture: no DV signal for signalLossSeconds */
 	WINDV_STOP_DISK_FULL = 4,    /* capture: disk nearly full; the file was finished */
+	WINDV_STOP_TAPE_STOPPED = 5, /* capture: the tape stood still for signalLossSeconds, or is blank */
 } windv_stop_reason;
 
 typedef enum windv_command_mode {

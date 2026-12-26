@@ -16,7 +16,9 @@ using Pack = std::array<std::uint8_t, 5>;
 constexpr std::size_t kDIFBlockSize = 80;
 constexpr std::size_t kDIFSequenceSize = 150 * kDIFBlockSize;
 
-std::optional<Pack> FindSSYBPack(std::span<const std::uint8_t> frame, std::uint8_t packId)
+// Calls visit(pack) for every subcode pack with this id, until it returns true.
+template <typename Visitor>
+void VisitSSYBPacks(std::span<const std::uint8_t> frame, std::uint8_t packId, Visitor&& visit)
 {
 	const std::size_t seqCount = frame.size() >= kDVFrameSizePAL ? 12 : 10;
 
@@ -25,19 +27,30 @@ std::optional<Pack> FindSSYBPack(std::span<const std::uint8_t> frame, std::uint8
 			for (std::size_t packet = 0; packet < 6; ++packet) {
 				const std::size_t offset = seq * kDIFSequenceSize + block * kDIFBlockSize + 3 + packet * 8 + 3;
 				if (offset + 5 > frame.size()) {
-					return std::nullopt;
+					return;
 				}
 				if (frame[offset] == packId) {
 					Pack pack{};
 					for (std::size_t i = 0; i < pack.size(); ++i) {
 						pack[i] = frame[offset + i];
 					}
-					return pack;
+					if (visit(pack)) {
+						return;
+					}
 				}
 			}
 		}
 	}
-	return std::nullopt;
+}
+
+std::optional<Pack> FindSSYBPack(std::span<const std::uint8_t> frame, std::uint8_t packId)
+{
+	std::optional<Pack> found;
+	VisitSSYBPacks(frame, packId, [&](const Pack& pack) {
+		found = pack;
+		return true;
+	});
+	return found;
 }
 
 // Decodes a BCD byte after masking off the flag bits above the tens digit.
@@ -50,6 +63,27 @@ int DecodeBCD(std::uint8_t value, std::uint8_t tensMask)
 		return -1;
 	}
 	return tens * 10 + units;
+}
+
+// The timecode in a 0x13 pack as a frame number, or nullopt if it isn't valid.
+std::optional<long> DecodeTapePosition(const Pack& pack, bool ntsc)
+{
+	const int frames = DecodeBCD(pack[1], 0x3);
+	const int sec = DecodeBCD(pack[2], 0x7);
+	const int min = DecodeBCD(pack[3], 0x7);
+	const int hour = DecodeBCD(pack[4], 0x3);
+	const int rate = ntsc ? 30 : 25;
+	if (frames < 0 || frames >= rate || sec < 0 || sec > 59 || min < 0 || min > 59 || hour < 0 || hour > 23) {
+		return std::nullopt;
+	}
+
+	const long minutes = hour * 60L + min;
+	long position = (minutes * 60 + sec) * rate + frames;
+	if (ntsc && (pack[1] & 0x40) != 0) {
+		// Drop-frame timecode skips two numbers every minute, except every tenth.
+		position -= 2 * (minutes - minutes / 10);
+	}
+	return position;
 }
 
 } // namespace
@@ -97,6 +131,21 @@ std::optional<std::time_t> GetDVRecordingTime(std::span<const std::uint8_t> fram
 		return std::nullopt;
 	}
 	return result;
+}
+
+std::optional<long> GetDVTapePosition(std::span<const std::uint8_t> frame)
+{
+	if (frame.size() != kDVFrameSizePAL && frame.size() != kDVFrameSizeNTSC) {
+		return std::nullopt;
+	}
+
+	// The frame holds many copies; take the first readable one.
+	std::optional<long> position;
+	VisitSSYBPacks(frame, 0x13, [&](const Pack& pack) {
+		position = DecodeTapePosition(pack, frame.size() == kDVFrameSizeNTSC);
+		return position.has_value();
+	});
+	return position;
 }
 
 } // namespace windv

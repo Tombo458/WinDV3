@@ -135,10 +135,14 @@ void COutputGraph::DeliverEndOfStream()
 	m_outputFilter->m_output->DeliverEndOfStream();
 }
 
-void COutputGraph::WaitForCompletion()
+HRESULT COutputGraph::WaitForCompletion(long timeoutMs)
 {
 	long evCode = 0;
-	m_ME->WaitForCompletion(5000, &evCode);
+	const HRESULT hr = m_ME->WaitForCompletion(timeoutMs, &evCode);
+	if (FAILED(hr)) {
+		return hr; // E_ABORT: timed out
+	}
+	return evCode == EC_COMPLETE ? S_OK : E_FAIL;
 }
 
 void COutputGraph::HandleFrame(REFERENCE_TIME duration, std::span<const BYTE> frame)
@@ -179,6 +183,7 @@ void COutputGraph::CheckForErrors()
 		case EC_ERRORABORT:
 		case EC_ERRORABORTEX:
 		case EC_STREAM_ERROR_STOPPED:
+			m_failed = true;
 			throw DShowError(m_failureMessage, FAILED(hr) ? hr : E_FAIL);
 		default:
 			break;

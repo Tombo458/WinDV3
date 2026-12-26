@@ -10,6 +10,14 @@
 
 namespace {
 
+// Closing a file happens on the capture thread, so this has to stay well below
+// what the capture queue can hold (kCaptureQueueFrames in DVEngine.cpp).
+constexpr long kFinishTimeoutMs = 15000;
+
+// A virus scanner or indexer may hold a file that was just closed for a moment.
+constexpr int kRenameAttempts = 30;
+constexpr DWORD kRenameRetryMs = 100;
+
 // Next free capture filename for base + formatted date (see CaptureNaming.h).
 std::wstring NextCaptureFilename(const std::wstring& base, const std::wstring& dtformat, int ndigits, std::time_t tim)
 {
@@ -73,19 +81,53 @@ CAVIWriter::~CAVIWriter()
 	}
 }
 
-void CAVIWriter::Finish()
+CAVIWriter::Result CAVIWriter::Finish()
 {
+	Result result{m_tmpfile, {}};
 	if (m_finished) {
-		return;
+		return result;
 	}
 	m_finished = true;
 
+	std::optional<DShowError> failure;
+	try {
+		CheckForErrors(); // what HandleFrame hasn't seen yet
+	} catch (const DShowError& e) {
+		failure.emplace(e);
+	}
+
 	DeliverEndOfStream();
-	WaitForCompletion();
+	if (!m_failed) {
+		const HRESULT hr = WaitForCompletion(kFinishTimeoutMs);
+		if (hr == E_ABORT) {
+			result.problem = L"The disk was too slow to close this file in time, so its end may be damaged";
+		} else if (FAILED(hr)) {
+			failure.emplace(m_failureMessage, hr);
+		}
+	}
 	m_MC->Stop();
 
-	const std::wstring filename = NextCaptureFilename(m_base, m_dtformat, m_ndigits, m_dvTime);
-	if (!MoveFileExW(m_tmpfile.c_str(), filename.c_str(), 0)) {
-		throw DShowError(L"Can't rename " + m_tmpfile + L" to " + filename, HRESULT_FROM_WIN32(GetLastError()));
+	// Even a file that failed keeps what was written, under its proper name.
+	DWORD error = ERROR_SUCCESS;
+	for (int attempt = 0; attempt < kRenameAttempts; ++attempt) {
+		if (attempt > 0) {
+			Sleep(kRenameRetryMs);
+		}
+		const std::wstring filename = NextCaptureFilename(m_base, m_dtformat, m_ndigits, m_dvTime);
+		if (MoveFileExW(m_tmpfile.c_str(), filename.c_str(), 0)) {
+			error = ERROR_SUCCESS;
+			result.filename = filename;
+			break;
+		}
+		error = GetLastError();
 	}
+	if (error != ERROR_SUCCESS) {
+		const DShowError rename(L"Can't rename " + m_tmpfile, HRESULT_FROM_WIN32(error));
+		result.problem += (result.problem.empty() ? L"" : L". ") + rename.Message();
+	}
+
+	if (failure) {
+		throw DShowError(*failure);
+	}
+	return result;
 }

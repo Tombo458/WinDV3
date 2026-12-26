@@ -207,7 +207,11 @@ in a `CComPtr<CMyFilter>`. The pattern is a raw typed pointer plus a
   violation in ntdll a few seconds later. `GetVideoDeviceList` identifies DV devices
   from the property bag's `DevicePath` (`\\?\avc#...`, `windv::IsDVDevicePath`),
   without opening them.
-- Capture stops on its own with a `StopReason` (duration, signal lost, disk full), and
+- WinDV 3 adds `core/TapeMonitor` (gaps in the tape's timecode, end of tape) and
+  `core/CaptureReport` (the text file next to the captured files). The capture queue
+  holds 750 frames; `CAVIWriter::Finish` must stay well below that.
+- Capture stops on its own with a `StopReason` (duration, signal lost, tape stopped,
+  disk full), and
   the UI explains why. Free-space and signal-loss rules live in
   `core/CaptureGuards`. The capture loop polls with `FrameQueue::GetFor(250 ms)` so it
   notices a missing signal. The camcorder keeps sending frames while paused and stops

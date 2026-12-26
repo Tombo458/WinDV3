@@ -33,8 +33,8 @@ public sealed record UpdateCheckResult(UpdateCheckOutcome Outcome, string? Tag, 
 /// </summary>
 public static class UpdateChecker
 {
-    private const string LatestReleaseUrl = "https://api.github.com/repos/mak0t0san/WinDV2/releases/latest";
-    private const string ReleasePageUrl = "https://github.com/mak0t0san/WinDV2/releases/tag/";
+    private const string LatestReleaseUrl = "https://api.github.com/repos/Tombo458/WinDV3/releases/latest";
+    private const string ReleasePageUrl = "https://github.com/Tombo458/WinDV3/releases/tag/";
 
     public static Version CurrentVersion { get; } =
         Normalize(typeof(UpdateChecker).Assembly.GetName().Version ?? new Version(0, 0, 0));

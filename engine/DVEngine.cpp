@@ -11,10 +11,21 @@
 #include "DVDevice.h"
 #include "DVTimecode.h"
 #include "Monitor.h"
+#include "TimeFormat.h"
+
+#include <filesystem>
+#include <fstream>
+#include <new>
 
 namespace {
 
+// 30 seconds of PAL video, about 110 MB: a slow disk, or a file that takes long
+// to close, must not cost frames. If there is no such block of memory (32-bit
+// Windows), capture makes do with kQueueFrames.
+constexpr std::size_t kCaptureQueueFrames = 750;
 constexpr std::size_t kQueueFrames = 100;
+// With more than this waiting, writing goes before showing the picture.
+constexpr std::size_t kPreviewMaxLoad = 50;
 // How long the capture loop waits for a frame before checking the signal watch.
 constexpr std::chrono::milliseconds kSignalPoll{250};
 // Free space is checked about once a second of video.
@@ -33,6 +44,32 @@ std::optional<std::uint64_t> FreeDiskBytes(const std::wstring& fileBase)
 		return std::nullopt;
 	}
 	return freeBytes.QuadPart;
+}
+
+// Makes the folder a capture with this base name goes to, if it isn't there yet.
+void CreateCaptureDirectory(const std::wstring& fileBase)
+{
+	std::wstring dir = windv::CaptureDirectory(fileBase);
+	while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) {
+		dir.pop_back();
+	}
+	if (dir.size() <= 3) {
+		return; // the current folder, or the root of a drive
+	}
+	std::error_code error;
+	std::filesystem::create_directories(dir, error);
+	if (error) {
+		throw DShowError(L"Can't create the folder " + dir, HRESULT_FROM_WIN32(static_cast<DWORD>(error.value())));
+	}
+}
+
+std::unique_ptr<windv::FrameQueue> MakeCaptureQueue(std::size_t frameSize)
+{
+	try {
+		return std::make_unique<windv::FrameQueue>(kCaptureQueueFrames, frameSize);
+	} catch (const std::bad_alloc&) {
+		return std::make_unique<windv::FrameQueue>(kQueueFrames, frameSize);
+	}
 }
 
 } // namespace
@@ -55,6 +92,11 @@ void DVEngine::ResizePreview()
 std::size_t DVEngine::GetQueueLoad() const
 {
 	return m_queue ? m_queue->Load() : 0;
+}
+
+std::size_t DVEngine::GetQueueCapacity() const
+{
+	return m_queue ? m_queue->Capacity() : 0;
 }
 
 std::wstring DVEngine::TakeError()
@@ -87,6 +129,9 @@ void DVEngine::NotifyTimeChange(std::time_t dvTime)
 
 void DVEngine::Destroy()
 {
+	if (m_state == Capturing) {
+		m_captureUntil = m_framesReceived.load(); // still write what is in the queue
+	}
 	m_state = Idle;
 
 	// Wake everything that might be blocked on the queue or a source, then join.
@@ -122,6 +167,9 @@ void DVEngine::Destroy()
 	m_queue.reset();
 
 	m_dropped = 0;
+	m_missing = 0;
+	m_gaps = 0;
+	m_captureUntil = 0;
 	m_counter = -1;
 	m_time = -1;
 	m_captureTime = 0;
@@ -182,7 +230,7 @@ void DVEngine::BuildCapturing(const std::wstring& device)
 	m_dvInput->GetMediaType(&type);
 
 	CreateMonitor(type);
-	m_queue = std::make_unique<windv::FrameQueue>(kQueueFrames, type.GetSampleSize());
+	m_queue = MakeCaptureQueue(type.GetSampleSize());
 
 	m_state = CapturePaused;
 	m_dvInput->Run(this);
@@ -191,6 +239,7 @@ void DVEngine::BuildCapturing(const std::wstring& device)
 
 void DVEngine::StopCapturing()
 {
+	m_captureUntil = m_framesReceived.load();
 	State expected = Capturing;
 	if (m_state.compare_exchange_strong(expected, CapturePaused) && m_DVctrl) {
 		m_dvInput->CtrlPause();
@@ -203,6 +252,7 @@ void DVEngine::StartCapturing(const std::wstring& filename, const std::wstring& 
 	if (m_state != CapturePaused) {
 		return;
 	}
+	CreateCaptureDirectory(filename);
 	if (const auto freeBytes = FreeDiskBytes(filename); freeBytes && windv::IsDiskNearlyFull(*freeBytes)) {
 		const std::wstring dir = windv::CaptureDirectory(filename);
 		throw DShowError(L"Not enough free disk space to capture to " + (dir.empty() ? L"the current folder" : dir) +
@@ -215,6 +265,7 @@ void DVEngine::StartCapturing(const std::wstring& filename, const std::wstring& 
 		m_target = {filename, dtformat, ndigits};
 	}
 	m_captureTime = captureTime;
+	++m_session;
 	m_state = Capturing;
 	if (m_DVctrl) {
 		m_dvInput->CtrlPlay();
@@ -286,23 +337,71 @@ void DVEngine::Transport(windv::DeckCommand command)
 void DVEngine::CapturingThread(std::stop_token /*stop*/)
 {
 	ComApartment com;
+	std::wstring error;
 	try {
 		CaptureLoop();
-		FinishWriter();
 	} catch (const DShowError& e) {
-		ReportError(e.Message());
+		error = e.Message();
 	} catch (const std::exception& e) {
-		ReportError(Widen(e.what()));
+		error = Widen(e.what());
+	}
+	if (!error.empty()) {
+		ReportError(error); // first, so it is the one that is shown
+		// Keep what was captured, and say in the report why it ended.
+		try {
+			FinishCapture(L"stopped by an error: " + error);
+		} catch (const std::exception&) {
+			WriteReport();
+		}
 	}
 	m_aviWriter.reset();
+	m_report.reset();
 	NotifyTimeChange(0);
 }
 
 void DVEngine::FinishWriter()
 {
 	if (auto writer = std::move(m_aviWriter)) {
-		writer->Finish();
+		const CAVIWriter::Result result = writer->Finish();
+		if (m_report) {
+			const std::wstring name = result.filename.substr(windv::CaptureDirectory(result.filename).size());
+			m_report->AddFile(name);
+			if (!result.problem.empty()) {
+				m_report->AddProblem(name + L": " + result.problem);
+			}
+			WriteReport();
+		}
 	}
+}
+
+void DVEngine::FinishCapture(const std::wstring& reason)
+{
+	if (m_report) {
+		m_report->Finish(std::time(nullptr), reason);
+	}
+	FinishWriter();
+	WriteReport();
+	if (m_report && !m_report->Problems().empty()) {
+		ReportError(m_report->Problems().front() + L". See " + m_reportFile);
+	}
+	m_report.reset();
+}
+
+// The report is a service: if it can't be written, capture carries on.
+void DVEngine::WriteReport()
+{
+	if (!m_report) {
+		return;
+	}
+	std::string text = "\xEF\xBB\xBF"; // so Notepad reads it as UTF-8
+	for (const char c : Narrow(m_report->Text())) {
+		if (c == '\n') {
+			text += '\r';
+		}
+		text += c;
+	}
+	std::ofstream file(std::filesystem::path(m_reportFile), std::ios::binary | std::ios::trunc);
+	file.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
 void DVEngine::FinishOnItsOwn(State from, StopReason reason)
@@ -321,44 +420,78 @@ void DVEngine::CaptureLoop()
 	m_dvInput->GetMediaType(&type);
 
 	long counter = 0;
-	long dropped = m_dvInput->GetDroppedFrames();
+	long taken = 0; // frames taken from the queue, to compare with m_framesReceived
+	long dropped = 0;
 	std::time_t dvTime = 0, lastValidDVTime = 0;
 	m_counter = 0;
 	m_time = 0;
 
-	// Per capture (each REC): the signal watch, and the folder whose free space
-	// is checked about once a second.
-	bool wasCapturing = false;
+	// Per capture (each REC): the watches that end it, and the folder whose free
+	// space is checked about once a second.
+	bool inCapture = false;
+	long session = 0;
 	windv::SignalWatch signal;
+	windv::TapeMonitor tape;
 	std::wstring captureFile;
 	int framesSinceDiskCheck = 0;
 
-	while (m_state != Idle) {
+	const auto stopItself = [&](StopReason reason, const wchar_t* text) {
+		inCapture = false;
+		FinishCapture(text);
+		FinishOnItsOwn(Capturing, reason);
+	};
+
+	for (;;) {
 		// Wake up regularly even without frames, to notice the signal is gone.
 		const auto frame = m_queue->GetFor(kSignalPoll);
 		const auto now = windv::SignalWatch::Clock::now();
-
-		const bool capturing = m_state == Capturing;
-		if (capturing && !wasCapturing) {
-			signal = windv::SignalWatch(std::chrono::seconds((std::max)(m_signalLossSeconds.load(), 0)));
-			std::scoped_lock lock(m_mutex);
-			captureFile = m_target.filename;
-			framesSinceDiskCheck = kDiskCheckFrames; // check straight away
+		if (frame) {
+			++taken;
 		}
-		wasCapturing = capturing;
+
+		// In this order: REC raises the session number before it sets the state.
+		const State state = m_state;
+		const long currentSession = m_session;
+		// After a stop, what was received before it is still written.
+		const bool draining = inCapture && state != Finished && frame && taken <= m_captureUntil;
+		const bool capturing = state == Capturing || draining;
+
+		if (inCapture && (!capturing || session != currentSession)) {
+			inCapture = false;
+			FinishCapture(L"stopped by hand");
+		}
+		if (state == Idle && !draining) {
+			break;
+		}
+		if (capturing && !inCapture) {
+			inCapture = true;
+			session = currentSession;
+			signal = windv::SignalWatch(std::chrono::seconds((std::max)(m_signalLossSeconds.load(), 0)));
+			tape = {};
+			framesSinceDiskCheck = kDiskCheckFrames; // check straight away
+			dropped = m_dvInput->GetDroppedFrames();
+			m_dropped = 0;
+			m_missing = 0;
+			m_gaps = 0;
+			m_counter = 0;
+			m_time = 0;
+			{
+				std::scoped_lock lock(m_mutex);
+				captureFile = m_target.filename;
+			}
+			const std::time_t started = std::time(nullptr);
+			m_report.emplace(started);
+			m_reportFile = captureFile + L".report." + windv::FormatTime(L"%y-%m-%d_%H-%M-%S", started) + L".txt";
+		}
 
 		if (!frame) {
 			if (m_queue->IsClosed()) {
 				break;
 			}
-			if (capturing && signal.Lost(now)) {
-				FinishWriter();
-				FinishOnItsOwn(Capturing, StopReason::SignalLost);
+			if (inCapture && signal.Lost(now)) {
+				stopItself(StopReason::SignalLost, L"no signal from the camcorder");
 			}
 			continue;
-		}
-		if (capturing) {
-			signal.Frame(now);
 		}
 
 		// Track the camcorder's recording timestamp; a jump means a new scene.
@@ -377,63 +510,76 @@ void DVEngine::CaptureLoop()
 		}
 
 		// Only preview while the queue is draining comfortably.
-		if (m_monitor && m_queue->Load() < m_queue->Capacity() / 2) {
+		if (m_monitor && m_queue->Load() < kPreviewMaxLoad) {
 			m_monitor->SetVolume(m_previewVolume, m_previewMuted);
 			m_monitor->HandleFrame(frame->duration, frame->data);
 		}
 
-		if (m_state == Capturing && ++framesSinceDiskCheck >= kDiskCheckFrames) {
-			framesSinceDiskCheck = 0;
-			// Stop while there is still room to finish the file properly.
-			if (const auto freeBytes = FreeDiskBytes(captureFile); freeBytes && windv::IsDiskNearlyFull(*freeBytes)) {
-				FinishWriter();
-				FinishOnItsOwn(Capturing, StopReason::DiskFull);
-			}
-		}
-
-		if (m_state == Capturing) {
-			const int threshold = m_discontinuityThreshold;
-			if (m_aviWriter && (m_fileFrameCount >= m_maxAVIFrames || (threshold > 0 && deltaDVTime > threshold))) {
-				FinishWriter();
-			}
-			if (!m_aviWriter) {
-				CaptureTarget target;
-				{
-					std::scoped_lock lock(m_mutex);
-					target = m_target;
-				}
-				m_aviWriter = std::make_unique<CAVIWriter>(target.filename, target.dtformat, target.ndigits, dvTime,
-				                                           m_type2AVI, type);
-				m_fileFrameCount = 0;
-				counter = 0;
-			}
-			if (counter % (std::max)(m_everyNth.load(), 1) == 0) {
-				m_aviWriter->HandleFrame(frame->duration, frame->data);
-				++m_fileFrameCount;
-			}
-			if (dvTime > 0 && m_aviWriter->m_dvTime <= 0) {
-				m_aviWriter->m_dvTime = dvTime;
-			}
-			++counter;
-			++m_counter;
-			m_time += frame->duration;
-
-			const REFERENCE_TIME captureTime = m_captureTime;
-			if (captureTime && m_time >= captureTime) {
-				m_captureTime = 0;
-				FinishOnItsOwn(Capturing, StopReason::Duration);
-			}
-			m_dropped = m_dvInput->GetDroppedFrames() - dropped;
-		} else {
-			FinishWriter();
-			dropped = m_dvInput->GetDroppedFrames();
-			if (m_state != Finished) {
-				m_dropped = 0;
+		if (!inCapture) {
+			if (state != Finished) {
 				m_counter = 0;
 				m_time = 0;
 				m_fileFrameCount = -1;
 			}
+			continue;
 		}
+		signal.Frame(now);
+
+		if (++framesSinceDiskCheck >= kDiskCheckFrames) {
+			framesSinceDiskCheck = 0;
+			// Stop while there is still room to finish the file properly.
+			if (const auto freeBytes = FreeDiskBytes(captureFile); freeBytes && windv::IsDiskNearlyFull(*freeBytes)) {
+				stopItself(StopReason::DiskFull, L"the disk is almost full");
+				continue;
+			}
+		}
+
+		const int threshold = m_discontinuityThreshold;
+		if (m_aviWriter && (m_fileFrameCount >= m_maxAVIFrames || (threshold > 0 && deltaDVTime > threshold))) {
+			FinishWriter();
+		}
+		if (!m_aviWriter) {
+			CaptureTarget target;
+			{
+				std::scoped_lock lock(m_mutex);
+				target = m_target;
+			}
+			m_aviWriter = std::make_unique<CAVIWriter>(target.filename, target.dtformat, target.ndigits, dvTime,
+			                                           m_type2AVI, type);
+			m_fileFrameCount = 0;
+			counter = 0;
+		}
+		if (counter % (std::max)(m_everyNth.load(), 1) == 0) {
+			m_aviWriter->HandleFrame(frame->duration, frame->data);
+			++m_fileFrameCount;
+		}
+		if (dvTime > 0 && m_aviWriter->m_dvTime <= 0) {
+			m_aviWriter->m_dvTime = dvTime;
+		}
+		++counter;
+		++m_counter;
+		m_time += frame->duration;
+
+		const int frameRate = windv::DVFrameRate(frame->data.size());
+		if (const auto gap = tape.Frame(windv::GetDVTapePosition(frame->data))) {
+			m_report->AddGap(*gap, frameRate, dvTime);
+			m_missing = tape.MissingFrames();
+			m_gaps = tape.GapCount();
+		}
+		m_dropped = m_dvInput->GetDroppedFrames() - dropped;
+		m_report->SetTotals(m_counter, m_dropped, frameRate);
+
+		const REFERENCE_TIME captureTime = m_captureTime;
+		if (captureTime && m_time >= captureTime) {
+			m_captureTime = 0;
+			stopItself(StopReason::Duration, L"captured the requested length");
+		} else if (tape.Ended(m_signalLossSeconds, frameRate)) {
+			stopItself(StopReason::TapeStopped, L"the tape stopped or is blank");
+		}
+	}
+
+	if (inCapture) {
+		FinishCapture(L"stopped by hand");
 	}
 }
 

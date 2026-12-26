@@ -758,6 +758,9 @@ public sealed partial class MainViewModel : ObservableObject
         ShowError(message);
     }
 
+    /// <summary>Shows a failure outside the pipeline, such as a dialog that didn't open.</summary>
+    public void ReportProblem(string message) => ShowError(message);
+
     private void ShowError(string message) =>
         ShowMessage("Something went wrong", message, InfoBarSeverity.Error);
 
@@ -777,7 +780,12 @@ public sealed partial class MainViewModel : ObservableObject
         {
             case StopReason.SignalLost:
                 ShowMessage("Capture finished", $"No video arrived for {_settings.SignalLossSeconds} seconds " +
-                    "(end of the tape?), so the capture was stopped and the file saved.", InfoBarSeverity.Informational);
+                    "(end of the tape?), so the capture was stopped and the file saved." + LossNote(),
+                    LossSeverity());
+                break;
+            case StopReason.TapeStopped:
+                ShowMessage("Capture finished", "The tape has stopped or is blank, so the capture was stopped " +
+                    "and the file saved." + LossNote(), LossSeverity());
                 break;
             case StopReason.DiskFull:
                 ShowMessage("Capture stopped: the disk is almost full",
@@ -785,6 +793,38 @@ public sealed partial class MainViewModel : ObservableObject
                     "or choose another drive, then press REC to continue.", InfoBarSeverity.Warning);
                 break;
         }
+    }
+
+    private string LossNote()
+    {
+        string loss = LossText(_status);
+        return loss.Length > 0
+            ? $" Not everything arrived: {loss}. The report next to the files says where."
+            : " No missing frames were found.";
+    }
+
+    private InfoBarSeverity LossSeverity() =>
+        LossText(_status).Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success;
+
+    // What this capture lost, or the last one until REC is pressed again; "" if nothing.
+    private static string LossText(EngineStatus s)
+    {
+        if (s.State is not (EngineState.Capturing or EngineState.CapturePaused or EngineState.Finished))
+        {
+            return "";
+        }
+
+        var parts = new List<string>();
+        if (s.Missing > 0)
+        {
+            parts.Add($"{s.Missing} frames missing in {s.Gaps} places");
+        }
+        if (s.Dropped > 0)
+        {
+            parts.Add($"{s.Dropped} dropped");
+        }
+
+        return string.Join(", ", parts);
     }
 
     // ------------------------------------------------------------------ Status
@@ -815,7 +855,7 @@ public sealed partial class MainViewModel : ObservableObject
             ? DateTimeOffset.FromUnixTimeSeconds(s.DvTime).ToLocalTime().ToString("G")
             : "";
         DeckText = s.State == EngineState.Idle ? "" : DeckModeText(s);
-        DroppedText = s.State == EngineState.Capturing && s.Dropped > 0 ? $"{s.Dropped} dropped" : "";
+        DroppedText = LossText(s);
         IsQueueVisible = s.State is EngineState.Capturing or EngineState.Recording or EngineState.RecordPaused;
         QueueFill = s.QueueCapacity > 0 ? 100.0 * s.QueueLoad / s.QueueCapacity : 0;
         UpdateFileFrameProgress(s);
@@ -898,6 +938,7 @@ public sealed partial class MainViewModel : ObservableObject
             StopReason.Duration => "Finished: captured the requested length",
             StopReason.EndOfFiles => "Finished: all files recorded to tape",
             StopReason.SignalLost => "Finished: the signal ended",
+            StopReason.TapeStopped => "Finished: the tape stopped",
             StopReason.DiskFull => "Stopped: the disk is almost full",
             _ => "Finished",
         },

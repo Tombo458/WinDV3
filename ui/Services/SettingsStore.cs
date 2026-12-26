@@ -42,9 +42,9 @@ public sealed class SettingsStore
     public string DateTimeFormat { get; set; } = "%y-%m-%d_%H-%M";
     public List<string> DateTimeFormatHistory { get; set; } = [];
     public int SuffixDigits { get; set; } = 2;
-    /// <summary>Stop capturing after this many seconds without a DV signal (end of tape); 0 = never.</summary>
-    public int SignalLossSeconds { get; set; }
-    public const int DefaultSignalLossSeconds = 10;
+    /// <summary>Stop capturing when the DV signal or the tape has stopped for this many seconds; 0 = never.</summary>
+    public int SignalLossSeconds { get; set; } = DefaultSignalLossSeconds;
+    public const int DefaultSignalLossSeconds = 30;
 
     // Record
     public string RecordDevice { get; set; } = DefaultDevice;
@@ -93,8 +93,9 @@ public sealed class SettingsStore
         settings.DateTimeFormatHistory = GetString(capture, "DateTimeFormatHistory", DefaultFormatHistory)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
         settings.SuffixDigits = Math.Clamp(GetInt(capture, "SuffixDigits", 2), 0, 4);
-        // New in WinDV 2; the original ignores it.
-        settings.SignalLossSeconds = Math.Clamp(GetInt(capture, "StopOnSignalLoss", 0), 0, 3600);
+        // New in WinDV 3. WinDV 2 has "StopOnSignalLoss", which is off unless chosen and
+        // doesn't notice a stopped tape, so its value is neither used nor changed.
+        settings.SignalLossSeconds = Math.Clamp(GetInt(capture, "StopAtTapeEnd", DefaultSignalLossSeconds), 0, 3600);
 
         settings.RecordDevice = GetString(record, "DVDevice", DefaultDevice);
         settings.RecordFile = GetString(record, "File", "");
@@ -136,7 +137,7 @@ public sealed class SettingsStore
             capture.SetValue("DateTimeFormatHistory", string.Join("\n", DateTimeFormatHistory),
                 RegistryValueKind.String);
             SetInt(capture, "SuffixDigits", SuffixDigits);
-            SetInt(capture, "StopOnSignalLoss", SignalLossSeconds);
+            SetInt(capture, "StopAtTapeEnd", SignalLossSeconds);
         }
         using (RegistryKey record = root.CreateSubKey("Record"))
         {

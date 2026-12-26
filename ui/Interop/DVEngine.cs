@@ -22,7 +22,9 @@ public readonly record struct EngineStatus(
     StopReason StopReason,
     long Time,
     long DvTime,
-    int FileFrameCount);
+    int FileFrameCount,
+    int Missing,
+    int Gaps);
 
 public sealed record EngineOptions(
     bool Type2Avi,
@@ -195,13 +197,14 @@ public sealed unsafe class DvEngine : IDisposable
     {
         if (_handle == 0)
         {
-            return new EngineStatus(EngineState.Idle, DeckMode.Unknown, false, 0, -1, 0, 0, 0, StopReason.None, -1, 0, -1);
+            return new EngineStatus(EngineState.Idle, DeckMode.Unknown, false, 0, -1, 0, 0, 0, StopReason.None, -1, 0, -1,
+                0, 0);
         }
 
         NativeMethods.GetStatus(_handle, out var s);
         return new EngineStatus((EngineState)s.State, (DeckMode)s.DeckMode, s.CanControlDeck != 0, s.Dropped,
             s.Counter, s.QueueLoad, s.QueueCapacity, s.FramesReceived, (StopReason)s.StopReason, s.Time, s.DVTime,
-            s.FileFrameCount);
+            s.FileFrameCount, s.Missing, s.Gaps);
     }
 
     public void SetOptions(EngineOptions options)

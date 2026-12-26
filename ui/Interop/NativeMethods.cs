@@ -60,6 +60,7 @@ public enum StopReason
     EndOfFiles = 2,
     SignalLost = 3,
     DiskFull = 4,
+    TapeStopped = 5,
 }
 
 internal enum NativeEvent
@@ -88,6 +89,8 @@ internal struct NativeStatus
     public int FramesReceived;
     public int StopReason;
     public int FileFrameCount;
+    public int Missing;
+    public int Gaps;
     public long Time;
     public long DVTime;
 }

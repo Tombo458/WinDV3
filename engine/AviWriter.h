@@ -12,8 +12,14 @@ public:
 	           const CMediaType& type);
 	~CAVIWriter() override;
 
-	// Flushes the file and renames it. Throws DShowError if the rename fails.
-	void Finish();
+	struct Result {
+		std::wstring filename; // the finished file, with its folder
+		std::wstring problem;  // what went wrong if the file may need attention, or ""
+	};
+
+	// Flushes the file and renames it. Throws DShowError if writing it failed; a
+	// file that was slow to close or couldn't be renamed is only a problem.
+	Result Finish();
 
 	std::time_t m_dvTime; // used for the final name; 0 means "now"
 
