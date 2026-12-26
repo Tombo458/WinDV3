@@ -39,6 +39,12 @@ function Get-Texts($Parent) {
     $Parent.FindAll($scope::Descendants, $everything) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }
 }
 
+# The folder dialog belongs to WinDV or to Windows' PickerHost, so look everywhere.
+function Get-Dialogs {
+    @($auto::RootElement.FindAll($scope::Children, $everything)) + @($window.FindAll($scope::Children, $everything)) |
+        Where-Object { $_.Current.ClassName -eq '#32770' }
+}
+
 $folder = Join-Path ([IO.Path]::GetTempPath()) "windv-smoke-$PID"
 Expand-Archive $Zip $folder
 $launcher = Get-ChildItem $folder -Recurse -Filter WinDV.exe | Where-Object { $_.Directory.Name -ne 'app' }
@@ -52,12 +58,10 @@ try {
     if (-not $browse) { throw 'The Browse button was not found.' }
     Write-Host "::notice::WinDV $($app.MainModule.FileVersionInfo.ProductVersion) started: $((Get-Texts $window) -join ' | ')"
 
+    # Other programs may have dialogs open too: only a new one counts.
+    $before = @(Get-Dialogs | ForEach-Object { $_.Current.NativeWindowHandle })
     Invoke-Button $browse
-    # The dialog belongs to WinDV or to Windows' PickerHost.
-    $dialog = Wait-Until {
-        $all = @($auto::RootElement.FindAll($scope::Children, $everything)) + @($window.FindAll($scope::Children, $everything))
-        $all | Where-Object { $_.Current.ClassName -eq '#32770' }
-    } 20
+    $dialog = Wait-Until { Get-Dialogs | Where-Object { $_.Current.NativeWindowHandle -notin $before -and $_.Current.Name -eq 'Select Folder' } } 40
     if (-not $dialog) { throw "Browse opened no dialog. On screen: $((Get-Texts $window) -join ' | ')" }
     Write-Host "::notice::Browse opened the dialog '$(@($dialog)[0].Current.Name)'"
     $app.Refresh()
