@@ -23,6 +23,12 @@ frames on slow computers, and about knowing it when that happens anyway.
   bar shows the count during the capture and after it.
 - Capture stops by itself when the tape has stood still for 30 seconds, or has been
   blank for 2 minutes. You can change this or turn it off in Settings.
+- **Whole tape** rewinds the tape to the start and then captures it. If the camcorder
+  doesn't respond, or takes more than ten minutes, WinDV says so and stops.
+- Missing parts are repaired: at the end of the tape, WinDV runs the tape back to each of
+  them and captures it again, into separate files with `repair` in the name. It tries each
+  part at most three times. After a capture you stopped yourself, press **Repair**. Put the
+  frames in place with [`tools/merge-repairs.py`](tools/merge-repairs.py).
 - Pressing Stop no longer throws away the frames that were still in the buffer.
 - Errors while closing a file are reported, and a file that is briefly locked by another
   program no longer ends the capture.

@@ -11,6 +11,7 @@ EXPORTS
 	windv_build_capture
 	windv_capture_start
 	windv_capture_stop
+	windv_repair_start
 	windv_transport
 	windv_build_record
 	windv_record_start

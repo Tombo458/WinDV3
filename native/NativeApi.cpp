@@ -99,6 +99,9 @@ struct windv_engine final : private DVEngineEvents {
 			status->fileFrameCount = m_engine->GetFileFrameCount();
 			status->missing = m_engine->GetMissing();
 			status->gaps = m_engine->GetGaps();
+			status->repairable = m_engine->GetRepairable();
+			status->repairStretch = m_engine->GetRepairStretch();
+			status->repairStretches = m_engine->GetRepairStretches();
 		}
 	}
 
@@ -204,7 +207,8 @@ void windv_engine::Tick()
 	}
 
 	if (state != DVEngine::Idle) {
-		const bool active = state == DVEngine::Capturing || state == DVEngine::Recording;
+		const bool active = state == DVEngine::Capturing || state == DVEngine::Recording ||
+		                    state == DVEngine::Repairing || state == DVEngine::Rewinding;
 		SetThreadExecutionState(ES_DISPLAY_REQUIRED | (active ? ES_SYSTEM_REQUIRED : 0));
 	}
 }
@@ -328,7 +332,7 @@ WINDV_API windv_result WINDV_CALL windv_build_capture(windv_handle engine, const
 
 WINDV_API windv_result WINDV_CALL windv_capture_start(windv_handle engine, const wchar_t* fileBase,
                                                       const wchar_t* dateFormat, std::int32_t suffixDigits,
-                                                      std::int64_t duration)
+                                                      std::int64_t duration, std::int32_t fromStart)
 {
 	if (!engine || !fileBase || !*fileBase) {
 		return WINDV_INVALID_ARGUMENT;
@@ -338,7 +342,7 @@ WINDV_API windv_result WINDV_CALL windv_capture_start(windv_handle engine, const
 			throw DShowError(L"The camcorder is not ready for capture");
 		}
 		e.StartCapturing(fileBase, Arg(dateFormat), std::clamp(suffixDigits, 0, 4),
-		                 (std::max)(duration, std::int64_t{0}));
+		                 (std::max)(duration, std::int64_t{0}), fromStart != 0);
 	});
 }
 
@@ -348,6 +352,14 @@ WINDV_API windv_result WINDV_CALL windv_capture_stop(windv_handle engine)
 		return WINDV_INVALID_ARGUMENT;
 	}
 	return engine->Call([](DVEngine& e) { e.StopCapturing(); });
+}
+
+WINDV_API windv_result WINDV_CALL windv_repair_start(windv_handle engine)
+{
+	if (!engine) {
+		return WINDV_INVALID_ARGUMENT;
+	}
+	return engine->Call([](DVEngine& e) { e.StartRepair(); });
 }
 
 WINDV_API windv_result WINDV_CALL windv_transport(windv_handle engine, std::int32_t command)

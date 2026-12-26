@@ -5,6 +5,7 @@
 #include "TimeFormat.h"
 
 #include <cwchar>
+#include <utility>
 
 namespace windv {
 
@@ -56,11 +57,25 @@ void CaptureReport::Finish(std::time_t finished, std::wstring_view reason)
 	m_reason = reason;
 }
 
+void CaptureReport::AddRepairFile(std::wstring_view filename)
+{
+	m_repairFiles.emplace_back(filename);
+}
+
+void CaptureReport::FinishRepair(long found, std::vector<TapeMonitor::Gap> stillMissing, std::wstring_view reason)
+{
+	m_repaired += found;
+	m_stillMissing = std::move(stillMissing);
+	m_repairReason = reason;
+}
+
 std::wstring CaptureReport::Text() const
 {
 	std::wstring text = L"WinDV 3 capture report\n\n";
 	if (m_finished == 0) {
 		text += L"Result:    STILL CAPTURING (or WinDV was closed unexpectedly)\n";
+	} else if (IsComplete() && m_repaired > 0) {
+		text += L"Result:    OK, all missing frames are in the repair files\n";
 	} else if (IsComplete()) {
 		text += L"Result:    OK, no missing frames found\n";
 	} else {
@@ -75,6 +90,11 @@ std::wstring CaptureReport::Text() const
 	text += L"Missing:   " + std::to_wstring(m_missing) + L" frames in " + std::to_wstring(m_gaps.size()) +
 	        L" places, going by the tape's own timecode\n";
 	text += L"Dropped:   " + std::to_wstring(m_dropped) + L" frames, going by the capture driver\n";
+
+	if (!m_repairReason.empty()) {
+		text += L"Repaired:  " + std::to_wstring(m_repaired) + L" frames, captured again into " +
+		        std::to_wstring(m_repairFiles.size()) + L" files (" + m_repairReason + L")\n";
+	}
 
 	if (!m_problems.empty()) {
 		text += L"\nProblems\n";
@@ -95,6 +115,20 @@ std::wstring CaptureReport::Text() const
 			        std::to_wstring(entry.gap.frames) + L"  " +
 			        (entry.recordedAt > 0 ? DateTime(entry.recordedAt) : std::wstring(L"unknown date")) + L"  " +
 			        (entry.file < m_files.size() ? m_files[entry.file] : std::wstring(L"(file being written)")) + L"\n";
+		}
+	}
+
+	if (!m_repairReason.empty() && !m_stillMissing.empty()) {
+		text += L"\nStill missing after the repair (tape position, number of frames)\n";
+		for (const TapeMonitor::Gap& gap : m_stillMissing) {
+			text += L"  " + FormatFrames(gap.position, m_frameRate) + L"  " + std::to_wstring(gap.frames) + L"\n";
+		}
+	}
+
+	if (!m_repairFiles.empty()) {
+		text += L"\nRepair files\n";
+		for (const std::wstring& file : m_repairFiles) {
+			text += L"  " + file + L"\n";
 		}
 	}
 

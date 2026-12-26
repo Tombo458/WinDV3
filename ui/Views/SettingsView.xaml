@@ -75,6 +75,13 @@
                                        Text="Finishes the capture on its own when the tape has stood still, or no video has arrived, for this long. It also stops after two minutes of blank tape. Turn it off if your tapes have longer blank gaps between recordings." />
                         </StackPanel>
 
+                        <StackPanel Spacing="4">
+                            <ToggleSwitch x:Name="AutoRepairSwitch" Header="Repair missing parts at the end of the tape" />
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="When a capture has stopped at the end of the tape and frames are missing, WinDV runs the tape back and captures those parts again, at most three times each, into separate files with 'repair' in the name. Your capture itself is not changed. The camcorder must be controllable over FireWire." />
+                        </StackPanel>
+
                         <Grid ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="2*" />

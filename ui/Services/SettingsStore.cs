@@ -45,6 +45,8 @@ public sealed class SettingsStore
     /// <summary>Stop capturing when the DV signal or the tape has stopped for this many seconds; 0 = never.</summary>
     public int SignalLossSeconds { get; set; } = DefaultSignalLossSeconds;
     public const int DefaultSignalLossSeconds = 30;
+    /// <summary>Go back for missing frames when a capture has reached the end of the tape.</summary>
+    public bool AutoRepair { get; set; } = true;
 
     // Record
     public string RecordDevice { get; set; } = DefaultDevice;
@@ -96,6 +98,7 @@ public sealed class SettingsStore
         // New in WinDV 3. WinDV 2 has "StopOnSignalLoss", which is off unless chosen and
         // doesn't notice a stopped tape, so its value is neither used nor changed.
         settings.SignalLossSeconds = Math.Clamp(GetInt(capture, "StopAtTapeEnd", DefaultSignalLossSeconds), 0, 3600);
+        settings.AutoRepair = GetInt(capture, "AutoRepair", 1) > 0;
 
         settings.RecordDevice = GetString(record, "DVDevice", DefaultDevice);
         settings.RecordFile = GetString(record, "File", "");
@@ -138,6 +141,7 @@ public sealed class SettingsStore
                 RegistryValueKind.String);
             SetInt(capture, "SuffixDigits", SuffixDigits);
             SetInt(capture, "StopAtTapeEnd", SignalLossSeconds);
+            SetInt(capture, "AutoRepair", AutoRepair ? 1 : 0);
         }
         using (RegistryKey record = root.CreateSubKey("Record"))
         {

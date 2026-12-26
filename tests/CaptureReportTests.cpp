@@ -79,3 +79,25 @@ TEST_CASE("A very long list of gaps is cut off")
 	}
 	CHECK(Contains(report.Text(), L"and 10 more places"));
 }
+
+TEST_CASE("A repair is added to the report")
+{
+	CaptureReport report(kStarted);
+	report.SetTotals(1000, 10, 25);
+	report.AddGap({250, 7}, 25, 0);
+	report.AddGap({500, 3}, 25, 0);
+	report.AddFile(L"tape.00.avi");
+	report.Finish(kStarted + 60, L"stopped by hand");
+
+	report.AddRepairFile(L"tape.repair.00.avi");
+	report.FinishRepair(7, {{500, 3}}, L"finished");
+	CHECK_FALSE(report.IsComplete());
+	CHECK(Contains(report.Text(), L"Repaired:  7 frames, captured again into 1 files (finished)"));
+	CHECK(Contains(report.Text(), L"number of frames)\n  0:00:20  3\n"));
+	CHECK(Contains(report.Text(), L"\nRepair files\n  tape.repair.00.avi\n"));
+
+	report.FinishRepair(3, {}, L"finished");
+	CHECK(report.IsComplete());
+	CHECK(Contains(report.Text(), L"OK, all missing frames are in the repair files"));
+	CHECK_FALSE(Contains(report.Text(), L"Still missing"));
+}

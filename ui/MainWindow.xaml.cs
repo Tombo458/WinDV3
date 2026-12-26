@@ -19,7 +19,7 @@ namespace WinDV;
 public sealed partial class MainWindow : Window, INotifyPropertyChanged
 {
     // Smallest useful window, in view pixels (scaled by the monitor's DPI).
-    private const int MinWidth = 820;
+    private const int MinWidth = 880;
     private const int MinHeight = 640;
 
     private readonly SettingsStore _settings;

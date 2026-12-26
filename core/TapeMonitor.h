@@ -19,6 +19,9 @@ public:
 	// timeout for a stopped tape is: short blank stretches between recordings
 	// are normal.
 	static constexpr int kBlankSeconds = 120;
+	// Going back to a position below this is a restart; otherwise the tape was
+	// just wound back a bit.
+	static constexpr long kRestartFrames = 750;
 
 	// Takes the next frame's position (nullopt if it has none). Returns a gap once
 	// it is certain: a jump in the position counts only when the frame after it
@@ -28,6 +31,11 @@ public:
 	// True once the tape has moved and then stood still for the given time, or
 	// has been blank for kBlankSeconds. seconds <= 0 turns this off.
 	bool Ended(int seconds, int frameRate) const;
+
+	// How often the timecode started again from zero: another recording.
+	int Restarts() const { return m_restarts; }
+	// The last frame had a position, and it was not a doubtful one.
+	bool IsSettled() const { return m_last && m_sinceLast == 0; }
 
 	long MissingFrames() const { return m_missing; }
 	long GapCount() const { return m_gaps; }
@@ -49,6 +57,7 @@ private:
 	long m_blank = 0; // frames in a row without a position
 	long m_missing = 0;
 	long m_gaps = 0;
+	int m_restarts = 0;
 };
 
 } // namespace windv

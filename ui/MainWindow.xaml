@@ -81,7 +81,7 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" MinWidth="170" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" MinWidth="130" />
+                        <ColumnDefinition Width="*" MinWidth="210" />
                     </Grid.ColumnDefinitions>
 
                     <StackPanel VerticalAlignment="Center">
@@ -132,7 +132,11 @@
                         </Button>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
+                                VerticalAlignment="Center">
+                        <Button Content="Whole tape" Command="{x:Bind ViewModel.CaptureTapeCommand}"
+                                Visibility="{x:Bind local:Ui.Show(ViewModel.IsCaptureTool), Mode=OneWay}"
+                                ToolTipService.ToolTip="Rewind to the start of the tape, then capture all of it" />
                         <Button Command="{x:Bind ViewModel.RecCommand}"
                                 Style="{x:Bind local:Ui.RecStyle(ViewModel.IsCapturing), Mode=OneWay}"
                                 Visibility="{x:Bind local:Ui.Show(ViewModel.IsCaptureTool), Mode=OneWay}"
@@ -256,7 +260,10 @@
                             <TextBlock Text="{x:Bind ViewModel.StatusText, Mode=OneWay}" VerticalAlignment="Center" />
                         </StackPanel>
                         <TextBlock Text="{x:Bind ViewModel.DroppedText, Mode=OneWay}"
-                                   Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                   Foreground="{ThemeResource SystemFillColorCautionBrush}" VerticalAlignment="Center" />
+                        <Button Content="Repair" Command="{x:Bind ViewModel.RepairCommand}"
+                                Visibility="{x:Bind local:Ui.Show(ViewModel.CanRepair), Mode=OneWay}"
+                                ToolTipService.ToolTip="Run the tape back and capture the missing parts again, into separate files" />
                         <StackPanel Orientation="Horizontal" Spacing="6"
                                     Visibility="{x:Bind local:Ui.ShowText(ViewModel.DiskText), Mode=OneWay}"
                                     ToolTipService.ToolTip="Free space where captures are saved, and roughly how much DV video fits. Capture stops by itself, with the file saved, if the disk gets nearly full.">

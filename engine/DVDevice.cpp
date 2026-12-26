@@ -183,11 +183,16 @@ windv::DeckMode DVTransport::Mode()
 
 void DVTransport::Command(windv::DeckCommand command)
 {
+	Request(windv::ResolveDeckCommand(command, Mode()));
+}
+
+void DVTransport::Request(windv::DeckRequest request)
+{
 	using windv::DeckRequest;
 	if (!m_ET) {
 		return;
 	}
-	switch (windv::ResolveDeckCommand(command, Mode())) {
+	switch (request) {
 	case DeckRequest::None:
 		break;
 	case DeckRequest::Play:

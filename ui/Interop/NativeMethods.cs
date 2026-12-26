@@ -25,6 +25,8 @@ public enum EngineState
     CapturePaused = 3,
     Capturing = 4,
     Finished = 5,
+    Repairing = 6,
+    Rewinding = 7,
 }
 
 /// <summary>A VCR button (windv::DeckCommand).</summary>
@@ -61,6 +63,9 @@ public enum StopReason
     SignalLost = 3,
     DiskFull = 4,
     TapeStopped = 5,
+    RepairDone = 6,
+    RepairFailed = 7,
+    RewindFailed = 8,
 }
 
 internal enum NativeEvent
@@ -91,6 +96,10 @@ internal struct NativeStatus
     public int FileFrameCount;
     public int Missing;
     public int Gaps;
+    public int Repairable;
+    public int RepairStretch;
+    public int RepairStretches;
+    public int Reserved;
     public long Time;
     public long DVTime;
 }
@@ -161,11 +170,15 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Dll, EntryPoint = "windv_capture_start", StringMarshalling = StringMarshalling.Utf16)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
     public static partial NativeResult CaptureStart(nint engine, string fileBase, string dateFormat,
-        int suffixDigits, long duration);
+        int suffixDigits, long duration, int fromStart);
 
     [LibraryImport(Dll, EntryPoint = "windv_capture_stop")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
     public static partial NativeResult CaptureStop(nint engine);
+
+    [LibraryImport(Dll, EntryPoint = "windv_repair_start")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+    public static partial NativeResult RepairStart(nint engine);
 
     [LibraryImport(Dll, EntryPoint = "windv_transport")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]

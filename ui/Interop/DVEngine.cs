@@ -24,7 +24,10 @@ public readonly record struct EngineStatus(
     long DvTime,
     int FileFrameCount,
     int Missing,
-    int Gaps);
+    int Gaps,
+    int Repairable,
+    int RepairStretch,
+    int RepairStretches);
 
 public sealed record EngineOptions(
     bool Type2Avi,
@@ -178,10 +181,14 @@ public sealed unsafe class DvEngine : IDisposable
 
     public Task BuildCaptureAsync(string device) => Run(h => NativeMethods.BuildCapture(h, device));
 
-    public Task CaptureStartAsync(string fileBase, string dateFormat, int suffixDigits, long duration = 0) =>
-        Run(h => NativeMethods.CaptureStart(h, fileBase, dateFormat, suffixDigits, duration));
+    public Task CaptureStartAsync(string fileBase, string dateFormat, int suffixDigits, long duration = 0,
+        bool fromStart = false) =>
+        Run(h => NativeMethods.CaptureStart(h, fileBase, dateFormat, suffixDigits, duration, fromStart ? 1 : 0));
 
     public Task CaptureStopAsync() => Run(NativeMethods.CaptureStop);
+
+    /// <summary>Captures the missing parts of the last capture again; ends by itself, or with a capture stop.</summary>
+    public Task RepairStartAsync() => Run(NativeMethods.RepairStart);
 
     public Task TransportAsync(DeckCommand command) => Run(h => NativeMethods.Transport(h, (int)command));
 
@@ -198,13 +205,14 @@ public sealed unsafe class DvEngine : IDisposable
         if (_handle == 0)
         {
             return new EngineStatus(EngineState.Idle, DeckMode.Unknown, false, 0, -1, 0, 0, 0, StopReason.None, -1, 0, -1,
-                0, 0);
+                0, 0, 0, 0, 0);
         }
 
         NativeMethods.GetStatus(_handle, out var s);
         return new EngineStatus((EngineState)s.State, (DeckMode)s.DeckMode, s.CanControlDeck != 0, s.Dropped,
             s.Counter, s.QueueLoad, s.QueueCapacity, s.FramesReceived, (StopReason)s.StopReason, s.Time, s.DVTime,
-            s.FileFrameCount, s.Missing, s.Gaps);
+            s.FileFrameCount, s.Missing, s.Gaps, s.Repairable, s.RepairStretch,
+            s.RepairStretches);
     }
 
     public void SetOptions(EngineOptions options)

@@ -96,6 +96,19 @@ TEST_CASE("A position that starts again is another recording, not a gap")
 	CHECK(tape.GapCount() == 0);
 	tape.Frame(102);
 	CHECK(tape.Frame(103).has_value()); // gaps in it are found
+	CHECK(tape.Restarts() == 1);
+}
+
+TEST_CASE("Winding back a bit is not a restart")
+{
+	TapeMonitor tape;
+	Play(tape, 5000, 100);
+	CHECK(tape.IsSettled());
+	CHECK_FALSE(tape.Frame(4000).has_value());
+	CHECK_FALSE(tape.IsSettled());
+	Play(tape, 4001, 100);
+	CHECK(tape.IsSettled());
+	CHECK(tape.Restarts() == 0);
 }
 
 TEST_CASE("The tape has ended once it stands still after moving")

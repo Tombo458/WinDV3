@@ -81,7 +81,8 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCaptureTool), nameof(IsRecordTool))]
     [NotifyCanExecuteChangedFor(nameof(PlayCommand), nameof(PauseCommand), nameof(StopCommand),
-        nameof(FastForwardCommand), nameof(RewindCommand), nameof(RecCommand))]
+        nameof(FastForwardCommand), nameof(RewindCommand), nameof(RecCommand),
+        nameof(CaptureTapeCommand))]
     public partial Tool SelectedTool { get; set; }
 
     [ObservableProperty] public partial string CaptureDevice { get; set; }
@@ -99,7 +100,21 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] public partial double FileFrameFill { get; set; }
     [ObservableProperty] public partial string FileFrameText { get; set; }
 
-    [ObservableProperty] public partial bool IsCapturing { get; set; }
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CaptureTapeCommand))]
+    public partial bool IsCapturing { get; set; }
+
+    /// <summary>WinDV is running the tape itself: rewinding, or repairing missing parts.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(PlayCommand), nameof(PauseCommand), nameof(FastForwardCommand),
+        nameof(RewindCommand), nameof(CaptureTapeCommand))]
+    public partial bool IsRunningTape { get; set; }
+
+    /// <summary>The last capture has missing parts and the camcorder can be sent back for them.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(RepairCommand))]
+    public partial bool CanRepair { get; set; }
+
     [ObservableProperty] public partial bool IsRecordingToTape { get; set; }
     [ObservableProperty] public partial bool IsPlaying { get; set; }
     [ObservableProperty] public partial bool IsPaused { get; set; }
@@ -110,16 +125,18 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(PlayCommand), nameof(PauseCommand), nameof(StopCommand),
-        nameof(FastForwardCommand), nameof(RewindCommand), nameof(RecCommand))]
+        nameof(FastForwardCommand), nameof(RewindCommand), nameof(RecCommand), nameof(RepairCommand),
+        nameof(CaptureTapeCommand))]
     public partial bool IsBusy { get; set; }
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(PlayCommand), nameof(PauseCommand), nameof(StopCommand),
-        nameof(FastForwardCommand), nameof(RewindCommand), nameof(RecCommand))]
+        nameof(FastForwardCommand), nameof(RewindCommand), nameof(RecCommand),
+        nameof(CaptureTapeCommand))]
     public partial bool CanControlDeck { get; set; }
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(RecCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RecCommand), nameof(CaptureTapeCommand))]
     public partial bool IsLive { get; set; }
 
     /// <summary>A pipeline is running, so the preview window has something to show.</summary>
@@ -500,7 +517,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         await RunAsync(async () =>
         {
-            if (state == EngineState.Capturing)
+            if (state is EngineState.Capturing or EngineState.Repairing or EngineState.Rewinding)
             {
                 await Engine.CaptureStopAsync();
             }
@@ -529,9 +546,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ------------------------------------------------------------------ Transport commands
 
-    private bool CanUseDeckButtons() => !IsBusy && (IsRecordTool || CanControlDeck);
-    private bool CanWind() => !IsBusy && IsCaptureTool && CanControlDeck;
+    private bool CanUseDeckButtons() => !IsBusy && !IsRunningTape && (IsRecordTool || CanControlDeck);
+    private bool CanStop() => !IsBusy && (IsRecordTool || CanControlDeck);
+    private bool CanWind() => !IsBusy && !IsRunningTape && IsCaptureTool && CanControlDeck;
     private bool CanRec() => !IsBusy && IsCaptureTool && IsLive;
+    private bool CanCaptureTape() => CanRec() && CanControlDeck && !IsCapturing && !IsRunningTape;
 
     [RelayCommand(CanExecute = nameof(CanUseDeckButtons))]
     private Task PlayAsync() => RunAsync(async () =>
@@ -577,12 +596,12 @@ public sealed partial class MainViewModel : ObservableObject
         }
     });
 
-    [RelayCommand(CanExecute = nameof(CanUseDeckButtons))]
+    [RelayCommand(CanExecute = nameof(CanStop))]
     private Task StopAsync() => RunAsync(async () =>
     {
         if (IsCaptureTool)
         {
-            if (_status.State == EngineState.Capturing)
+            if (_status.State is EngineState.Capturing or EngineState.Repairing or EngineState.Rewinding)
             {
                 await Engine.CaptureStopAsync();
             }
@@ -602,7 +621,7 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanRec))]
     private Task RecAsync() => RunAsync(async () =>
     {
-        if (_status.State == EngineState.Capturing)
+        if (_status.State is EngineState.Capturing or EngineState.Repairing or EngineState.Rewinding)
         {
             await Engine.CaptureStopAsync();
             return;
@@ -614,6 +633,23 @@ public sealed partial class MainViewModel : ObservableObject
 
         await StartCaptureAsync(0);
     });
+
+    // The whole tape: wind back to the start, then capture.
+    [RelayCommand(CanExecute = nameof(CanCaptureTape))]
+    private Task CaptureTapeAsync() => RunAsync(async () =>
+    {
+        if (_status.State is EngineState.Idle or EngineState.Finished)
+        {
+            await BuildCaptureAsync();
+        }
+
+        await StartCaptureAsync(0, fromStart: true);
+    });
+
+    private bool CanStartRepair() => !IsBusy && CanRepair;
+
+    [RelayCommand(CanExecute = nameof(CanStartRepair))]
+    private Task RepairAsync() => RunAsync(() => Engine.RepairStartAsync());
 
     // ------------------------------------------------------------------ Pipeline
 
@@ -657,7 +693,7 @@ public sealed partial class MainViewModel : ObservableObject
         await Engine.BuildCaptureAsync(CaptureDevice);
     }
 
-    private async Task StartCaptureAsync(long duration)
+    private async Task StartCaptureAsync(long duration, bool fromStart = false)
     {
         string fileBase = CaptureFile.Trim();
         if (fileBase.Length == 0)
@@ -665,12 +701,13 @@ public sealed partial class MainViewModel : ObservableObject
             throw new EngineException("Choose where to save the capture first.");
         }
 
-        if (_settings.DeckControl && CanControlDeckNow() && !IsTapeMoving())
+        if (!fromStart && _settings.DeckControl && CanControlDeckNow() && !IsTapeMoving())
         {
             await Engine.TransportAsync(DeckCommand.Play);
         }
 
-        await Engine.CaptureStartAsync(fileBase, _settings.DateTimeFormat, _settings.SuffixDigits, duration);
+        await Engine.CaptureStartAsync(fileBase, _settings.DateTimeFormat, _settings.SuffixDigits, duration,
+            fromStart);
     }
 
     private async Task BuildRecordAsync()
@@ -776,8 +813,33 @@ public sealed partial class MainViewModel : ObservableObject
     // A capture or recording just ended by itself: say why, once.
     private void AnnounceStop(StopReason reason)
     {
+        if ((reason is StopReason.SignalLost or StopReason.TapeStopped) && _settings.AutoRepair && !_exitOnFinish &&
+            _status.Repairable > 0 && _status.CanControlDeck)
+        {
+            string loss = LossText(_status);
+            _ = StartAutoRepairAsync(loss);
+            return;
+        }
+
         switch (reason)
         {
+            case StopReason.RewindFailed:
+                ShowMessage("The tape was not rewound", "The camcorder did not follow, or it took too long, so " +
+                    "nothing was captured. Rewind the tape on the camcorder itself, then press REC.",
+                    InfoBarSeverity.Warning);
+                break;
+            case StopReason.RepairDone:
+                ShowMessage("Repair finished", _status.Missing > 0
+                        ? $"Some frames could not be read from the tape: {LossText(_status)}. The report says where."
+                        : "All missing parts were captured again. Keep the files with 'repair' in the name " +
+                          "together with the others.",
+                    LossSeverity());
+                break;
+            case StopReason.RepairFailed:
+                ShowMessage("Repair stopped", "The camcorder did not follow, or it took too long. Still missing: " +
+                    $"{LossText(_status)}. Your capture is saved; the report says what is missing.",
+                    InfoBarSeverity.Warning);
+                break;
             case StopReason.SignalLost:
                 ShowMessage("Capture finished", $"No video arrived for {_settings.SignalLossSeconds} seconds " +
                     "(end of the tape?), so the capture was stopped and the file saved." + LossNote(),
@@ -795,6 +857,17 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    private async Task StartAutoRepairAsync(string loss)
+    {
+        await RunAsync(() => Engine.RepairStartAsync());
+        if (!HasError)
+        {
+            ShowMessage("Repairing", $"The capture is saved, but not everything arrived: {loss}. WinDV is now " +
+                "running the tape back to capture those parts again. Press Stop to end this.",
+                InfoBarSeverity.Informational);
+        }
+    }
+
     private string LossNote()
     {
         string loss = LossText(_status);
@@ -809,7 +882,8 @@ public sealed partial class MainViewModel : ObservableObject
     // What this capture lost, or the last one until REC is pressed again; "" if nothing.
     private static string LossText(EngineStatus s)
     {
-        if (s.State is not (EngineState.Capturing or EngineState.CapturePaused or EngineState.Finished))
+        if (s.State is not (EngineState.Capturing or EngineState.CapturePaused or EngineState.Finished
+            or EngineState.Repairing))
         {
             return "";
         }
@@ -841,9 +915,13 @@ public sealed partial class MainViewModel : ObservableObject
 
         HasPicture = s.State != EngineState.Idle;
         UpdateSignal(s);
-        IsLive = s.State is EngineState.CapturePaused or EngineState.Capturing or EngineState.Finished;
+        IsLive = s.State is EngineState.CapturePaused or EngineState.Capturing or EngineState.Finished
+            or EngineState.Repairing or EngineState.Rewinding;
         IsCapturing = s.State == EngineState.Capturing;
         IsRecordingToTape = s.State == EngineState.Recording;
+        IsRunningTape = s.State is EngineState.Repairing or EngineState.Rewinding;
+        CanRepair = IsCaptureTool && s.CanControlDeck && s.Repairable > 0 &&
+                    (s.State is EngineState.CapturePaused or EngineState.Finished);
         CanControlDeck = s.CanControlDeck;
         IsPlaying = s.DeckMode == DeckMode.Playing || s.State == EngineState.Recording;
         IsPaused = s.DeckMode == DeckMode.Paused || s.State == EngineState.RecordPaused;
@@ -861,7 +939,7 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateFileFrameProgress(s);
         if (!IsBusy || s.State != EngineState.Idle)
         {
-            StatusText = StateText(s.State, s.StopReason);
+            StatusText = StateText(s);
         }
 
         UpdateDiskSpace();
@@ -927,19 +1005,24 @@ public sealed partial class MainViewModel : ObservableObject
         SignalText = !live ? "" : HasSignal ? "Signal" : "No signal";
     }
 
-    private string StateText(EngineState state, StopReason reason) => state switch
+    private string StateText(EngineStatus s) => s.State switch
     {
         EngineState.CapturePaused => "Live. Press REC to capture.",
         EngineState.Capturing => "Capturing to disk",
+        EngineState.Rewinding => "Rewinding to the start of the tape, then capturing",
+        EngineState.Repairing => $"Repairing missing parts: {s.RepairStretch} of {s.RepairStretches}",
         EngineState.RecordPaused => "Ready. Press Play to record to tape.",
         EngineState.Recording => "Recording to tape",
-        EngineState.Finished => reason switch
+        EngineState.Finished => s.StopReason switch
         {
             StopReason.Duration => "Finished: captured the requested length",
             StopReason.EndOfFiles => "Finished: all files recorded to tape",
             StopReason.SignalLost => "Finished: the signal ended",
             StopReason.TapeStopped => "Finished: the tape stopped",
             StopReason.DiskFull => "Stopped: the disk is almost full",
+            StopReason.RepairDone => "Finished: the repair is done",
+            StopReason.RepairFailed => "The repair was stopped",
+            StopReason.RewindFailed => "The tape was not rewound",
             _ => "Finished",
         },
         _ when !IsCaptureTool => "Choose AVI files, then press Play to record them to tape.",

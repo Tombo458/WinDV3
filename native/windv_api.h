@@ -55,6 +55,8 @@ typedef enum windv_state {
 	WINDV_CAPTURE_PAUSED = 3,
 	WINDV_CAPTURING = 4,
 	WINDV_FINISHED = 5,
+	WINDV_REPAIRING = 6,
+	WINDV_REWINDING = 7, /* winding back to the start; the capture follows by itself */
 } windv_state;
 
 /* Same values as windv::DeckCommand. */
@@ -100,6 +102,10 @@ typedef struct windv_status {
 	int32_t fileFrameCount; /* frames written to the current file; -1 when idle */
 	int32_t missing;        /* frames missing from this capture by the tape's own timecode */
 	int32_t gaps;           /* the number of places where they are missing */
+	int32_t repairable;     /* missing frames windv_repair_start can go and look for; 0 while capturing */
+	int32_t repairStretch;  /* repairing: the stretch of tape being captured again, from 1 */
+	int32_t repairStretches;
+	int32_t reserved; /* keeps the 64-bit members aligned */
 	int64_t time;           /* position in 100 ns units; -1 when idle */
 	int64_t dvTime;         /* camcorder recording time (time_t, local); 0 if unknown */
 } windv_status;
@@ -124,6 +130,9 @@ typedef enum windv_stop_reason {
 	WINDV_STOP_SIGNAL_LOST = 3,  /* capture: no DV signal for signalLossSeconds */
 	WINDV_STOP_DISK_FULL = 4,    /* capture: disk nearly full; the file was finished */
 	WINDV_STOP_TAPE_STOPPED = 5, /* capture: the tape stood still for signalLossSeconds, or is blank */
+	WINDV_STOP_REPAIR_DONE = 6,
+	WINDV_STOP_REPAIR_FAILED = 7, /* repair: the deck did not follow, or it took too long */
+	WINDV_STOP_REWIND_FAILED = 8, /* capture from the start: likewise */
 } windv_stop_reason;
 
 typedef enum windv_command_mode {
@@ -160,12 +169,15 @@ WINDV_API int32_t WINDV_CALL windv_take_error(windv_handle engine, wchar_t* buff
 /* Stops and releases the pipeline and the device. */
 WINDV_API windv_result WINDV_CALL windv_reset(windv_handle engine);
 
-/* Capture from a camcorder: build (live preview), then start/stop writing files. */
+/* Capture from a camcorder: build (live preview), then start/stop writing files.
+   fromStart: wind the tape back to the start first. */
 WINDV_API windv_result WINDV_CALL windv_build_capture(windv_handle engine, const wchar_t* device);
 WINDV_API windv_result WINDV_CALL windv_capture_start(windv_handle engine, const wchar_t* fileBase,
                                                       const wchar_t* dateFormat, int32_t suffixDigits,
-                                                      int64_t duration);
-WINDV_API windv_result WINDV_CALL windv_capture_stop(windv_handle engine);
+                                                      int64_t duration, int32_t fromStart);
+WINDV_API windv_result WINDV_CALL windv_capture_stop(windv_handle engine); /* also a repair or rewinding */
+/* Captures the missing parts of the last capture again, into files of their own. */
+WINDV_API windv_result WINDV_CALL windv_repair_start(windv_handle engine);
 WINDV_API windv_result WINDV_CALL windv_transport(windv_handle engine, int32_t command);
 
 /* Record to tape: files is a '|'-separated list, entries may have wildcards. */

@@ -43,6 +43,7 @@ public sealed partial class SettingsView : UserControl
         MaxFramesBox.Value = settings.MaxAviFrames;
         UpdateMaxFramesEstimate();
         EveryNthBox.Value = settings.EveryNth;
+        AutoRepairSwitch.IsOn = settings.AutoRepair;
         SignalLossSwitch.IsOn = settings.SignalLossSeconds > 0;
         SignalLossBox.Value = settings.SignalLossSeconds > 0
             ? settings.SignalLossSeconds
@@ -180,6 +181,7 @@ public sealed partial class SettingsView : UserControl
         _settings.DiscontinuityThreshold = ReadNumber(ThresholdBox, 0, _settings.DiscontinuityThreshold);
         _settings.MaxAviFrames = ReadNumber(MaxFramesBox, 10, _settings.MaxAviFrames);
         _settings.EveryNth = ReadNumber(EveryNthBox, 1, _settings.EveryNth);
+        _settings.AutoRepair = AutoRepairSwitch.IsOn;
         _settings.SignalLossSeconds = SignalLossSwitch.IsOn
             ? Math.Min(ReadNumber(SignalLossBox, 1, SettingsStore.DefaultSignalLossSeconds), 3600)
             : 0;

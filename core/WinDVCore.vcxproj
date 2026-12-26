@@ -92,7 +92,10 @@
     <ClCompile Include="CommandLine.cpp" />
     <ClCompile Include="DVTimecode.cpp" />
     <ClCompile Include="FrameQueue.cpp" />
+    <ClCompile Include="TapeMap.cpp" />
     <ClCompile Include="TapeMonitor.cpp" />
+    <ClCompile Include="TapeRepair.cpp" />
+    <ClCompile Include="TapeRewind.cpp" />
     <ClCompile Include="TimeFormat.cpp" />
     <ClCompile Include="TransportLogic.cpp" />
   </ItemGroup>
@@ -103,7 +106,10 @@
     <ClInclude Include="CommandLine.h" />
     <ClInclude Include="DVTimecode.h" />
     <ClInclude Include="FrameQueue.h" />
+    <ClInclude Include="TapeMap.h" />
     <ClInclude Include="TapeMonitor.h" />
+    <ClInclude Include="TapeRepair.h" />
+    <ClInclude Include="TapeRewind.h" />
     <ClInclude Include="TimeFormat.h" />
     <ClInclude Include="TransportLogic.h" />
   </ItemGroup>

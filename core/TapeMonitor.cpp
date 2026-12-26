@@ -39,6 +39,9 @@ std::optional<TapeMonitor::Gap> TapeMonitor::Frame(std::optional<long> position)
 	if (m_candidate &&
 	    (*position == m_candidate->position + m_candidate->elapsed || *position == m_candidate->position)) {
 		const Gap gap{m_candidate->expected, m_candidate->position - m_candidate->expected};
+		if (m_candidate->position < kRestartFrames && -gap.frames > kRestartFrames) {
+			++m_restarts;
+		}
 		Accept(*position);
 		m_moved = true;
 		if (gap.frames <= 0) {

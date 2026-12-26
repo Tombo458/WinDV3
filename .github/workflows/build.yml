@@ -59,7 +59,14 @@ jobs:
 
       - name: Test
         shell: pwsh
-        run: '& "${{ matrix.platform }}\Release\WinDV.Tests.exe"'
+        run: |
+          $output = & "${{ matrix.platform }}\Release\WinDV.Tests.exe" --no-colors 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) {
+            Write-Host "::error::$($output.Substring(0, [Math]::Min(3500, $output.Length)).Replace("`r", '').Replace('%', '%25').Replace("`n", '%0A'))"
+            exit 1
+          }
 
       - name: Package
         id: package

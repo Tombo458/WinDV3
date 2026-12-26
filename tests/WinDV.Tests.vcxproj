@@ -98,7 +98,10 @@
     <ClCompile Include="CommandLineTests.cpp" />
     <ClCompile Include="DVTimecodeTests.cpp" />
     <ClCompile Include="FrameQueueTests.cpp" />
+    <ClCompile Include="TapeMapTests.cpp" />
     <ClCompile Include="TapeMonitorTests.cpp" />
+    <ClCompile Include="TapeRepairTests.cpp" />
+    <ClCompile Include="TapeRewindTests.cpp" />
     <ClCompile Include="TimeFormatTests.cpp" />
     <ClCompile Include="TransportLogicTests.cpp" />
   </ItemGroup>

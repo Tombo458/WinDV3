@@ -169,6 +169,9 @@ void DVEngine::Destroy()
 	m_dropped = 0;
 	m_missing = 0;
 	m_gaps = 0;
+	m_repairable = 0;
+	m_repairStretch = 0;
+	m_repairStretches = 0;
 	m_captureUntil = 0;
 	m_counter = -1;
 	m_time = -1;
@@ -241,16 +244,39 @@ void DVEngine::StopCapturing()
 {
 	m_captureUntil = m_framesReceived.load();
 	State expected = Capturing;
-	if (m_state.compare_exchange_strong(expected, CapturePaused) && m_DVctrl) {
-		m_dvInput->CtrlPause();
+	if (m_state.compare_exchange_strong(expected, CapturePaused)) {
+		if (m_DVctrl) {
+			m_dvInput->CtrlPause();
+		}
+		return;
+	}
+	for (const State running : {Repairing, Rewinding}) {
+		expected = running;
+		m_state.compare_exchange_strong(expected, CapturePaused);
 	}
 }
 
+void DVEngine::StartRepair()
+{
+	if (!m_dvInput || !m_dvInput->CanControl()) {
+		throw DShowError(L"WinDV can't run the tape of this device");
+	}
+	State expected = m_state;
+	if ((expected != CapturePaused && expected != Finished) || m_repairable <= 0) {
+		throw DShowError(L"There is nothing to repair");
+	}
+	m_stopReason = StopReason::None;
+	m_state.compare_exchange_strong(expected, Repairing);
+}
+
 void DVEngine::StartCapturing(const std::wstring& filename, const std::wstring& dtformat, int ndigits,
-                              REFERENCE_TIME captureTime)
+                              REFERENCE_TIME captureTime, bool fromStart)
 {
 	if (m_state != CapturePaused) {
 		return;
+	}
+	if (fromStart && !m_dvInput->CanControl()) {
+		throw DShowError(L"WinDV can't run the tape of this device");
 	}
 	CreateCaptureDirectory(filename);
 	if (const auto freeBytes = FreeDiskBytes(filename); freeBytes && windv::IsDiskNearlyFull(*freeBytes)) {
@@ -265,6 +291,10 @@ void DVEngine::StartCapturing(const std::wstring& filename, const std::wstring& 
 		m_target = {filename, dtformat, ndigits};
 	}
 	m_captureTime = captureTime;
+	if (fromStart) {
+		m_state = Rewinding; // the capture thread goes on from here
+		return;
+	}
 	++m_session;
 	m_state = Capturing;
 	if (m_DVctrl) {
@@ -348,14 +378,23 @@ void DVEngine::CapturingThread(std::stop_token /*stop*/)
 	if (!error.empty()) {
 		ReportError(error); // first, so it is the one that is shown
 		// Keep what was captured, and say in the report why it ended.
+		const std::wstring reason = L"stopped by an error: " + error;
 		try {
-			FinishCapture(L"stopped by an error: " + error);
+			if (m_inCapture) {
+				FinishCapture(reason);
+			} else if (m_repair) {
+				FinishRepair(reason);
+			}
 		} catch (const std::exception&) {
 			WriteReport();
 		}
 	}
 	m_aviWriter.reset();
 	m_report.reset();
+	m_repair.reset();
+	m_rewind.reset();
+	m_gapList.clear();
+	m_inCapture = false;
 	NotifyTimeChange(0);
 }
 
@@ -365,7 +404,11 @@ void DVEngine::FinishWriter()
 		const CAVIWriter::Result result = writer->Finish();
 		if (m_report) {
 			const std::wstring name = result.filename.substr(windv::CaptureDirectory(result.filename).size());
-			m_report->AddFile(name);
+			if (m_repair) {
+				m_report->AddRepairFile(name);
+			} else {
+				m_report->AddFile(name);
+			}
 			if (!result.problem.empty()) {
 				m_report->AddProblem(name + L": " + result.problem);
 			}
@@ -384,7 +427,120 @@ void DVEngine::FinishCapture(const std::wstring& reason)
 	if (m_report && !m_report->Problems().empty()) {
 		ReportError(m_report->Problems().front() + L". See " + m_reportFile);
 	}
-	m_report.reset();
+	if (m_everyNth <= 1 && !m_gapList.empty()) {
+		m_repairable = windv::TapeRepair(m_gapList, m_frameRate, windv::TapeRepair::Clock::now()).MissingFrames();
+	}
+	m_inCapture = false;
+}
+
+void DVEngine::RepairStep(const std::optional<windv::FrameQueue::Frame>& frame, std::time_t dvTime,
+                          const CMediaType& type)
+{
+	const auto now = windv::TapeRepair::Clock::now();
+	if (!m_repair) {
+		m_repair.emplace(m_gapList, m_frameRate, now);
+		m_repairFrames = m_repair->MissingFrames();
+		m_repairStretches = m_repair->StretchCount();
+	}
+
+	std::optional<long> position;
+	if (frame) {
+		position = m_tapeMap.Locate(windv::GetDVTapePosition(frame->data), dvTime);
+	}
+	const windv::TapeRepair::Step step = m_repair->Frame(position, now);
+	m_repairStretch = m_repair->CurrentStretch();
+
+	if (step.keep) {
+		if (!m_aviWriter) {
+			const auto freeBytes = FreeDiskBytes(m_repairTarget.filename);
+			if (freeBytes && windv::IsDiskNearlyFull(*freeBytes)) {
+				FinishRepair(L"the disk is almost full");
+				FinishOnItsOwn(Repairing, StopReason::DiskFull);
+				return;
+			}
+			m_aviWriter =
+			    std::make_unique<CAVIWriter>(m_repairTarget.filename + L".repair", m_repairTarget.dtformat,
+			                                 m_repairTarget.ndigits, dvTime, m_type2AVI, type);
+		}
+		m_aviWriter->HandleFrame(frame->duration, frame->data);
+	}
+	if (step.close) {
+		FinishWriter();
+	}
+	if (step.request != windv::DeckRequest::None) {
+		m_dvInput->Request(step.request);
+	}
+	if (m_repair->Done()) {
+		const bool failed = m_repair->Failed();
+		FinishRepair(failed ? L"given up: the camcorder didn't follow, or it took too long" : L"finished");
+		FinishOnItsOwn(Repairing, failed ? StopReason::RepairFailed : StopReason::RepairDone);
+	}
+}
+
+void DVEngine::RewindStep()
+{
+	const auto now = windv::TapeRewind::Clock::now();
+	if (!m_rewind) {
+		m_rewind.emplace(now);
+		m_nextRewindStep = now;
+	}
+	if (now < m_nextRewindStep) {
+		return; // frames may still arrive, but the deck needn't be asked for each
+	}
+	m_nextRewindStep = now + kSignalPoll;
+
+	const windv::DeckRequest request = m_rewind->Update(m_dvInput->Mode(), now);
+	if (request != windv::DeckRequest::None) {
+		m_dvInput->Request(request);
+	}
+	if (!m_rewind->Done()) {
+		return;
+	}
+	const bool failed = m_rewind->Failed();
+	m_rewind.reset();
+	if (failed) {
+		FinishOnItsOwn(Rewinding, StopReason::RewindFailed);
+		return;
+	}
+	++m_session;
+	State expected = Rewinding;
+	if (m_state.compare_exchange_strong(expected, Capturing)) {
+		m_dvInput->Request(windv::DeckRequest::Play);
+	}
+}
+
+void DVEngine::FinishRepair(const std::wstring& reason)
+{
+	if (!m_repair->Done()) {
+		m_dvInput->Request(windv::DeckRequest::Stop);
+	}
+	FinishWriter();
+
+	const long found = m_repairFrames - m_repair->MissingFrames();
+	const long gapsBefore = static_cast<long>(m_gapList.size());
+	std::vector<windv::TapeMonitor::Gap> remaining = m_repair->Missing();
+	for (const windv::TapeMonitor::Gap& gap : m_gapList) {
+		if (gap.frames > static_cast<long>(windv::TapeRepair::kMaxGapSeconds) * m_frameRate) {
+			remaining.push_back(gap); // too long to be a loss: not tried
+		}
+	}
+	m_gapList = std::move(remaining);
+	m_repair.reset();
+	m_missing -= found;
+	if (m_missing <= 0) {
+		m_dropped = 0; // they were the same frames
+	}
+	m_gaps = m_missing > 0 ? (std::max)(m_gaps - gapsBefore + static_cast<long>(m_gapList.size()), 1L) : 0;
+	m_repairable = m_repairFrames - found;
+
+	std::vector<windv::TapeMonitor::Gap> stillMissing = m_gapList;
+	for (windv::TapeMonitor::Gap& gap : stillMissing) {
+		gap.position = m_tapeMap.ToTape(gap.position);
+	}
+	if (m_report) {
+		m_report->FinishRepair(found, std::move(stillMissing), reason);
+	}
+	WriteReport();
 }
 
 // The report is a service: if it can't be written, capture carries on.
@@ -428,7 +584,6 @@ void DVEngine::CaptureLoop()
 
 	// Per capture (each REC): the watches that end it, and the folder whose free
 	// space is checked about once a second.
-	bool inCapture = false;
 	long session = 0;
 	windv::SignalWatch signal;
 	windv::TapeMonitor tape;
@@ -436,7 +591,6 @@ void DVEngine::CaptureLoop()
 	int framesSinceDiskCheck = 0;
 
 	const auto stopItself = [&](StopReason reason, const wchar_t* text) {
-		inCapture = false;
 		FinishCapture(text);
 		FinishOnItsOwn(Capturing, reason);
 	};
@@ -453,21 +607,32 @@ void DVEngine::CaptureLoop()
 		const State state = m_state;
 		const long currentSession = m_session;
 		// After a stop, what was received before it is still written.
-		const bool draining = inCapture && state != Finished && frame && taken <= m_captureUntil;
+		const bool draining = m_inCapture && state != Finished && frame && taken <= m_captureUntil;
 		const bool capturing = state == Capturing || draining;
 
-		if (inCapture && (!capturing || session != currentSession)) {
-			inCapture = false;
+		if (m_inCapture && (!capturing || session != currentSession)) {
 			FinishCapture(L"stopped by hand");
+		}
+		if (m_repair && state != Repairing) {
+			FinishRepair(L"stopped by hand");
+		}
+		if (state == Rewinding) {
+			RewindStep();
+		} else if (m_rewind) {
+			m_rewind.reset();
+			m_dvInput->Request(windv::DeckRequest::Stop);
 		}
 		if (state == Idle && !draining) {
 			break;
 		}
-		if (capturing && !inCapture) {
-			inCapture = true;
+		if (capturing && !m_inCapture) {
+			m_inCapture = true;
 			session = currentSession;
 			signal = windv::SignalWatch(std::chrono::seconds((std::max)(m_signalLossSeconds.load(), 0)));
 			tape = {};
+			m_tapeMap = {};
+			m_gapList.clear();
+			m_repairable = 0;
 			framesSinceDiskCheck = kDiskCheckFrames; // check straight away
 			dropped = m_dvInput->GetDroppedFrames();
 			m_dropped = 0;
@@ -478,6 +643,7 @@ void DVEngine::CaptureLoop()
 			{
 				std::scoped_lock lock(m_mutex);
 				captureFile = m_target.filename;
+				m_repairTarget = m_target;
 			}
 			const std::time_t started = std::time(nullptr);
 			m_report.emplace(started);
@@ -488,8 +654,10 @@ void DVEngine::CaptureLoop()
 			if (m_queue->IsClosed()) {
 				break;
 			}
-			if (inCapture && signal.Lost(now)) {
+			if (m_inCapture && signal.Lost(now)) {
 				stopItself(StopReason::SignalLost, L"no signal from the camcorder");
+			} else if (state == Repairing) {
+				RepairStep(frame, 0, type);
 			}
 			continue;
 		}
@@ -515,7 +683,11 @@ void DVEngine::CaptureLoop()
 			m_monitor->HandleFrame(frame->duration, frame->data);
 		}
 
-		if (!inCapture) {
+		if (state == Repairing) {
+			RepairStep(frame, newDVTime, type);
+			continue;
+		}
+		if (!m_inCapture) {
 			if (state != Finished) {
 				m_counter = 0;
 				m_time = 0;
@@ -561,8 +733,15 @@ void DVEngine::CaptureLoop()
 		m_time += frame->duration;
 
 		const int frameRate = windv::DVFrameRate(frame->data.size());
-		if (const auto gap = tape.Frame(windv::GetDVTapePosition(frame->data))) {
+		const auto position = windv::GetDVTapePosition(frame->data);
+		const auto gap = tape.Frame(position);
+		m_frameRate = frameRate;
+		if (position && tape.IsSettled()) {
+			m_tapeMap.Add(tape.Restarts(), *position, dvTime);
+		}
+		if (gap) {
 			m_report->AddGap(*gap, frameRate, dvTime);
+			m_gapList.push_back({m_tapeMap.Unique(gap->position), gap->frames});
 			m_missing = tape.MissingFrames();
 			m_gaps = tape.GapCount();
 		}
@@ -578,8 +757,11 @@ void DVEngine::CaptureLoop()
 		}
 	}
 
-	if (inCapture) {
+	if (m_inCapture) {
 		FinishCapture(L"stopped by hand");
+	}
+	if (m_repair) {
+		FinishRepair(L"stopped by hand");
 	}
 }
 

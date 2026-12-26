@@ -19,6 +19,8 @@ public:
 	windv::DeckMode Mode();
 	// A VCR button; see TransportLogic.h for what each one does.
 	void Command(windv::DeckCommand command);
+	// Asks for a mode directly, whatever the deck is doing.
+	void Request(windv::DeckRequest request);
 
 	void CtrlStop();
 	void CtrlPlay();

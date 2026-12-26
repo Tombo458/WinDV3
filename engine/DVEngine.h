@@ -11,6 +11,9 @@
 #include "CaptureReport.h"
 #include "FrameInterfaces.h"
 #include "FrameQueue.h"
+#include "TapeMap.h"
+#include "TapeRepair.h"
+#include "TapeRewind.h"
 #include "TransportLogic.h"
 
 class CAVIJoiner;
@@ -34,9 +37,19 @@ protected:
 
 class DVEngine : private CFrameHandler {
 public:
-	enum State { Idle, RecordPaused, Recording, CapturePaused, Capturing, Finished };
+	enum State { Idle, RecordPaused, Recording, CapturePaused, Capturing, Finished, Repairing, Rewinding };
 	// Why the pipeline reached Finished on its own.
-	enum class StopReason { None, Duration, EndOfFiles, SignalLost, DiskFull, TapeStopped };
+	enum class StopReason {
+		None,
+		Duration,
+		EndOfFiles,
+		SignalLost,
+		DiskFull,
+		TapeStopped,
+		RepairDone,
+		RepairFailed,
+		RewindFailed,
+	};
 
 	explicit DVEngine(DVEngineEvents* events);
 	~DVEngine() override;
@@ -69,6 +82,11 @@ public:
 	long GetDropped() const { return m_dropped; }
 	long GetMissing() const { return m_missing; }
 	long GetGaps() const { return m_gaps; }
+	// Missing frames that StartRepair can go and look for; 0 while capturing.
+	long GetRepairable() const { return m_repairable; }
+	// While repairing: the stretch of tape being captured again, from 1.
+	int GetRepairStretch() const { return m_repairStretch; }
+	int GetRepairStretches() const { return m_repairStretches; }
 	std::size_t GetQueueLoad() const;
 	std::size_t GetQueueCapacity() const;
 	long GetCounter() const { return m_counter; }
@@ -87,9 +105,14 @@ public:
 	void Destroy();
 
 	void BuildCapturing(const std::wstring& device);
+	// fromStart: wind the tape back to the start first (see TapeRewind.h).
 	void StartCapturing(const std::wstring& filename, const std::wstring& dtformat, int ndigits,
-	                    REFERENCE_TIME captureTime = 0);
-	void StopCapturing();
+	                    REFERENCE_TIME captureTime = 0,
+	                    bool fromStart = false);
+	void StopCapturing(); // or repairing, or rewinding
+	// Runs the tape back to the missing parts of the last capture and captures
+	// them again, into files of their own (see TapeRepair.h). Ends by itself.
+	void StartRepair();
 	void BuildRecording(const std::wstring& filenames, const std::wstring& device);
 	void StartRecording();
 	void StopRecording();
@@ -116,6 +139,11 @@ private:
 	void CaptureLoop();
 	void RecordLoop();
 	void FinishWriter();
+	// Keeps the repair going; frame is nullopt when none arrived for a moment.
+	void RepairStep(const std::optional<windv::FrameQueue::Frame>& frame, std::time_t dvTime, const CMediaType& type);
+	void FinishRepair(const std::wstring& reason);
+	// Keeps the rewinding going, and starts the capture after it.
+	void RewindStep();
 	// Finishes the file and the report of the capture that just ended.
 	void FinishCapture(const std::wstring& reason);
 	void WriteReport();
@@ -135,6 +163,17 @@ private:
 	std::unique_ptr<CAVIWriter> m_aviWriter;
 	std::optional<windv::CaptureReport> m_report;
 	std::wstring m_reportFile;
+	bool m_inCapture = false;
+	// Likewise: the last capture's missing parts (at unique positions), kept
+	// until the next REC, and the repair of them.
+	windv::TapeMap m_tapeMap;
+	std::vector<windv::TapeMonitor::Gap> m_gapList;
+	CaptureTarget m_repairTarget;
+	int m_frameRate = 25;
+	std::optional<windv::TapeRepair> m_repair;
+	long m_repairFrames = 0; // missing when the repair started
+	std::optional<windv::TapeRewind> m_rewind;
+	windv::TapeRewind::Clock::time_point m_nextRewindStep;
 
 	std::unique_ptr<CDVInput> m_dvInput;
 	std::unique_ptr<CDVOutput> m_dvOutput;
@@ -149,6 +188,9 @@ private:
 	std::atomic<long> m_dropped{0};
 	std::atomic<long> m_missing{0};
 	std::atomic<long> m_gaps{0};
+	std::atomic<long> m_repairable{0};
+	std::atomic<int> m_repairStretch{0};
+	std::atomic<int> m_repairStretches{0};
 	// Goes up with every REC, so the capture thread can tell two captures apart.
 	std::atomic<long> m_session{0};
 	// Frames received when capture was stopped: the ones still in the queue
