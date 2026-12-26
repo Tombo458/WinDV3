@@ -259,9 +259,8 @@ bool TapeRepair::IsNearMissing(long position) const
 
 bool TapeRepair::IsMissingIn(const Interval& stretch) const
 {
-	return std::any_of(m_missing.begin(), m_missing.end(), [&](const Interval& gap) {
-		return gap.first <= stretch.last && gap.last >= stretch.first;
-	});
+	return std::any_of(m_missing.begin(), m_missing.end(),
+	                   [&](const Interval& gap) { return gap.first <= stretch.last && gap.last >= stretch.first; });
 }
 
 void TapeRepair::Found(long position)

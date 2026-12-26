@@ -106,8 +106,8 @@ typedef struct windv_status {
 	int32_t repairStretch;  /* repairing: the stretch of tape being captured again, from 1 */
 	int32_t repairStretches;
 	int32_t reserved; /* keeps the 64-bit members aligned */
-	int64_t time;           /* position in 100 ns units; -1 when idle */
-	int64_t dvTime;         /* camcorder recording time (time_t, local); 0 if unknown */
+	int64_t time;     /* position in 100 ns units; -1 when idle */
+	int64_t dvTime;   /* camcorder recording time (time_t, local); 0 if unknown */
 } windv_status;
 
 typedef struct windv_options {
@@ -173,8 +173,8 @@ WINDV_API windv_result WINDV_CALL windv_reset(windv_handle engine);
    fromStart: wind the tape back to the start first. */
 WINDV_API windv_result WINDV_CALL windv_build_capture(windv_handle engine, const wchar_t* device);
 WINDV_API windv_result WINDV_CALL windv_capture_start(windv_handle engine, const wchar_t* fileBase,
-                                                      const wchar_t* dateFormat, int32_t suffixDigits,
-                                                      int64_t duration, int32_t fromStart);
+                                                      const wchar_t* dateFormat, int32_t suffixDigits, int64_t duration,
+                                                      int32_t fromStart);
 WINDV_API windv_result WINDV_CALL windv_capture_stop(windv_handle engine); /* also a repair or rewinding */
 /* Captures the missing parts of the last capture again, into files of their own. */
 WINDV_API windv_result WINDV_CALL windv_repair_start(windv_handle engine);

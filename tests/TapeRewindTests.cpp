@@ -75,7 +75,8 @@ TEST_CASE("The tape is wound back to the start")
 {
 	auto rewind = Make();
 	FakeDeck deck{.position = 3600};
-	SUBCASE("when stopped") {}
+	SUBCASE("when stopped")
+	{}
 	SUBCASE("when playing")
 	{
 		deck.mode = DeckMode::Playing;

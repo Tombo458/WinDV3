@@ -458,9 +458,8 @@ void DVEngine::RepairStep(const std::optional<windv::FrameQueue::Frame>& frame, 
 				FinishOnItsOwn(Repairing, StopReason::DiskFull);
 				return;
 			}
-			m_aviWriter =
-			    std::make_unique<CAVIWriter>(m_repairTarget.filename + L".repair", m_repairTarget.dtformat,
-			                                 m_repairTarget.ndigits, dvTime, m_type2AVI, type);
+			m_aviWriter = std::make_unique<CAVIWriter>(m_repairTarget.filename + L".repair", m_repairTarget.dtformat,
+			                                           m_repairTarget.ndigits, dvTime, m_type2AVI, type);
 		}
 		m_aviWriter->HandleFrame(frame->duration, frame->data);
 	}
