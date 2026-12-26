@@ -23,6 +23,8 @@ public:
 	void AddGap(const TapeMonitor::Gap& gap, int frameRate, std::time_t recordedAt);
 	void AddFile(std::wstring_view filename);
 	void AddProblem(std::wstring_view problem);
+	// Something that interrupted the capture, which then went on.
+	void AddInterruption(std::time_t when, std::wstring_view what);
 	// Dropped: frames the capture driver says it could not deliver.
 	void SetTotals(long captured, long dropped, int frameRate);
 	void Finish(std::time_t finished, std::wstring_view reason);
@@ -61,6 +63,7 @@ private:
 	std::vector<Entry> m_gaps;
 	std::vector<std::wstring> m_files;
 	std::vector<std::wstring> m_problems;
+	std::vector<std::wstring> m_interruptions;
 	std::vector<std::wstring> m_repairFiles;
 	std::vector<TapeMonitor::Gap> m_stillMissing;
 	std::wstring m_repairReason; // empty: no repair was done

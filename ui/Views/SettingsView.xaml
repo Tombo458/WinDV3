@@ -72,7 +72,7 @@
                             </StackPanel>
                             <TextBlock TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       Text="Finishes the capture on its own when the tape has stood still, or no video has arrived, for this long. It also stops after two minutes of blank tape. Turn it off if your tapes have longer blank gaps between recordings." />
+                                       Text="Finishes the capture on its own when the tape has stood still, or no video has arrived, for this long. Before that, WinDV presses Play and reconnects to the camcorder a few times, in case it was only an interruption. It also stops after two minutes of blank tape. Turn it off if your tapes have longer blank gaps between recordings." />
                         </StackPanel>
 
                         <StackPanel Spacing="4">

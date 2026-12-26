@@ -9,6 +9,7 @@
 
 #include "DShowBase.h"
 #include "CaptureReport.h"
+#include "CaptureResume.h"
 #include "FrameInterfaces.h"
 #include "FrameQueue.h"
 #include "TapeMap.h"
@@ -87,6 +88,8 @@ public:
 	// While repairing: the stretch of tape being captured again, from 1.
 	int GetRepairStretch() const { return m_repairStretch; }
 	int GetRepairStretches() const { return m_repairStretches; }
+	// Capturing, but the video has stopped and the engine tries to go on.
+	bool IsResuming() const { return m_resuming; }
 	std::size_t GetQueueLoad() const;
 	std::size_t GetQueueCapacity() const;
 	long GetCounter() const { return m_counter; }
@@ -138,6 +141,21 @@ private:
 	void CaptureLoop();
 	void RecordLoop();
 	void FinishWriter();
+	// Writes a frame of the capture. If that fails, goes on in a new file.
+	void WriteFrame(const windv::FrameQueue::Frame& frame, std::time_t dvTime, const CMediaType& type);
+	// FinishWriter() for a capture that goes on, whatever happens to the file.
+	void CloseCaptureFile();
+	// Writing failed, with this many frames in the file: notes what may be lost.
+	// Throws if it happens too often.
+	void RecoverWriter(const std::wstring& message, long framesInFile);
+	// position: the gap's unique one.
+	void AddGap(const windv::TapeMonitor::Gap& gap, long position, std::time_t recordedAt);
+	// The video has stopped (signal: there is a still picture): tries to go on.
+	void ResumeStep(bool signal, windv::CaptureResume::Clock::time_point now);
+	void Reconnect();
+	void PlayOn();
+	std::shared_ptr<CDVInput> Input() const;
+	void SetInput(std::shared_ptr<CDVInput> input);
 	// Keeps the repair going; frame is nullopt when none arrived for a moment.
 	void RepairStep(const std::optional<windv::FrameQueue::Frame>& frame, std::time_t dvTime, const CMediaType& type);
 	void FinishRepair(const std::wstring& reason);
@@ -163,6 +181,14 @@ private:
 	std::optional<windv::CaptureReport> m_report;
 	std::wstring m_reportFile;
 	bool m_inCapture = false;
+	long m_writeFailures = 0;
+	long m_writerCounter = 0; // frames for the current file, written or not
+	long m_droppedBase = 0;   // what the driver counted before this capture
+	windv::CaptureResume m_resume;
+	std::optional<windv::ResumeCheck> m_resumeCheck;
+	std::optional<long> m_lastPosition; // of the last captured frame
+	std::time_t m_lastRecordedAt = 0;
+	std::time_t m_interruptedAt = 0;
 	// Likewise: the last capture's missing parts (at unique positions), kept
 	// until the next REC, and the repair of them.
 	windv::TapeMap m_tapeMap;
@@ -174,7 +200,10 @@ private:
 	std::optional<windv::TapeRewind> m_rewind;
 	windv::TapeRewind::Clock::time_point m_nextRewindStep;
 
-	std::unique_ptr<CDVInput> m_dvInput;
+	// The capture thread replaces it to connect again, so use Input().
+	std::shared_ptr<CDVInput> m_dvInput;
+	mutable std::mutex m_inputMutex;
+	std::wstring m_inputDevice;
 	std::unique_ptr<CDVOutput> m_dvOutput;
 	std::unique_ptr<CMonitor> m_monitor;
 	std::unique_ptr<windv::FrameQueue> m_queue;
@@ -190,6 +219,9 @@ private:
 	std::atomic<long> m_repairable{0};
 	std::atomic<int> m_repairStretch{0};
 	std::atomic<int> m_repairStretches{0};
+	std::atomic<bool> m_resuming{false};
+	// The user has paused or wound the tape from here: leave it alone.
+	std::atomic<bool> m_tapeHeld{false};
 	// Goes up with every REC, so the capture thread can tell two captures apart.
 	std::atomic<long> m_session{0};
 	// Frames received when capture was stopped: the ones still in the queue

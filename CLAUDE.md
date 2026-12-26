@@ -208,7 +208,8 @@ in a `CComPtr<CMyFilter>`. The pattern is a raw typed pointer plus a
   from the property bag's `DevicePath` (`\\?\avc#...`, `windv::IsDVDevicePath`),
   without opening them.
 - WinDV 3 adds `core/TapeMonitor` (gaps in the tape's timecode, end of tape) and
-  `core/CaptureReport` (the text file next to the captured files). The capture queue
+  `core/CaptureReport` (the text file next to the captured files). `core/CaptureResume`
+  decides how a capture goes on after the video stops; every step has a limit. The capture queue
   holds 750 frames; `CAVIWriter::Finish` must stay well below that.
 - Capture stops on its own with a `StopReason` (duration, signal lost, tape stopped,
   disk full), and

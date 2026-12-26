@@ -25,6 +25,9 @@ frames on slow computers, and about knowing it when that happens anyway.
   blank for 2 minutes. You can change this or turn it off in Settings.
 - **Whole tape** rewinds the tape to the start and then captures it. If the camcorder
   doesn't respond, or takes more than ten minutes, WinDV says so and stops.
+- An interruption no longer ends the capture. If the video stops, WinDV presses Play, and
+  then starts the connection again, a limited number of times. If a file can't be written,
+  the capture goes on in a new one. The report lists every interruption.
 - Missing parts are repaired: at the end of the tape, WinDV runs the tape back to each of
   them and captures it again, into separate files with `repair` in the name. It tries each
   part at most three times. After a capture you stopped yourself, press **Repair**. Put the

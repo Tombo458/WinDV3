@@ -2,7 +2,10 @@
 #pragma once
 
 #include "DShowBase.h"
+#include "DShowError.h"
 #include "OutputGraph.h"
+
+#include <optional>
 
 // Writes one AVI file. The file is written under a temporary "~" name and moved
 // to its final name in Finish(), once the DV timestamp for the name is known.
@@ -15,10 +18,11 @@ public:
 	struct Result {
 		std::wstring filename; // the finished file, with its folder
 		std::wstring problem;  // what went wrong if the file may need attention, or ""
+		std::optional<DShowError> failure; // writing it failed: its end is missing
 	};
 
-	// Flushes the file and renames it. Throws DShowError if writing it failed; a
-	// file that was slow to close or couldn't be renamed is only a problem.
+	// Flushes the file and renames it. A file that was slow to close or couldn't
+	// be renamed is only a problem.
 	Result Finish();
 
 	std::time_t m_dvTime; // used for the final name; 0 means "now"

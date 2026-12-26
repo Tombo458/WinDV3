@@ -99,7 +99,7 @@ internal struct NativeStatus
     public int Repairable;
     public int RepairStretch;
     public int RepairStretches;
-    public int Reserved;
+    public int Resuming;
     public long Time;
     public long DVTime;
 }

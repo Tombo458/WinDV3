@@ -74,26 +74,23 @@ CAVIWriter::~CAVIWriter()
 	if (m_finished) {
 		return;
 	}
-	try {
-		Finish();
-	} catch (const DShowError& e) {
-		OutputDebugStringW((e.Message() + L"\n").c_str());
+	if (const Result result = Finish(); result.failure) {
+		OutputDebugStringW((result.failure->Message() + L"\n").c_str());
 	}
 }
 
 CAVIWriter::Result CAVIWriter::Finish()
 {
-	Result result{m_tmpfile, {}};
+	Result result{m_tmpfile, {}, {}};
 	if (m_finished) {
 		return result;
 	}
 	m_finished = true;
 
-	std::optional<DShowError> failure;
 	try {
 		CheckForErrors(); // what HandleFrame hasn't seen yet
 	} catch (const DShowError& e) {
-		failure.emplace(e);
+		result.failure.emplace(e);
 	}
 
 	DeliverEndOfStream();
@@ -102,7 +99,7 @@ CAVIWriter::Result CAVIWriter::Finish()
 		if (hr == E_ABORT) {
 			result.problem = L"The disk was too slow to close this file in time, so its end may be damaged";
 		} else if (FAILED(hr)) {
-			failure.emplace(m_failureMessage, hr);
+			result.failure.emplace(m_failureMessage, hr);
 		}
 	}
 	m_MC->Stop();
@@ -124,10 +121,6 @@ CAVIWriter::Result CAVIWriter::Finish()
 	if (error != ERROR_SUCCESS) {
 		const DShowError rename(L"Can't rename " + m_tmpfile, HRESULT_FROM_WIN32(error));
 		result.problem += (result.problem.empty() ? L"" : L". ") + rename.Message();
-	}
-
-	if (failure) {
-		throw DShowError(*failure);
 	}
 	return result;
 }

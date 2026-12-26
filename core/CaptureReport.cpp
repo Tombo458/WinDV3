@@ -44,6 +44,11 @@ void CaptureReport::AddProblem(std::wstring_view problem)
 	m_problems.emplace_back(problem);
 }
 
+void CaptureReport::AddInterruption(std::time_t when, std::wstring_view what)
+{
+	m_interruptions.push_back(DateTime(when) + L"  " + std::wstring(what));
+}
+
 void CaptureReport::SetTotals(long captured, long dropped, int frameRate)
 {
 	m_captured = captured;
@@ -100,6 +105,13 @@ std::wstring CaptureReport::Text() const
 		text += L"\nProblems\n";
 		for (const std::wstring& problem : m_problems) {
 			text += L"  " + problem + L"\n";
+		}
+	}
+
+	if (!m_interruptions.empty()) {
+		text += L"\nInterruptions, after which the capture went on by itself\n";
+		for (const std::wstring& interruption : m_interruptions) {
+			text += L"  " + interruption + L"\n";
 		}
 	}
 

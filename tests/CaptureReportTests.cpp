@@ -101,3 +101,14 @@ TEST_CASE("A repair is added to the report")
 	CHECK(Contains(report.Text(), L"OK, all missing frames are in the repair files"));
 	CHECK_FALSE(Contains(report.Text(), L"Still missing"));
 }
+
+TEST_CASE("Interruptions are listed, but are not a problem in themselves")
+{
+	CaptureReport report(kStarted);
+	report.SetTotals(1000, 0, 25);
+	report.AddInterruption(kStarted + 30, L"no video for 12 seconds");
+	report.Finish(kStarted + 60, L"stopped by hand");
+	CHECK(report.IsComplete());
+	CHECK(Contains(report.Text(), L"\nInterruptions, after which the capture went on by itself\n"));
+	CHECK(Contains(report.Text(), L"  no video for 12 seconds\n"));
+}

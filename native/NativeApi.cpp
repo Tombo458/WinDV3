@@ -102,6 +102,7 @@ struct windv_engine final : private DVEngineEvents {
 			status->repairable = m_engine->GetRepairable();
 			status->repairStretch = m_engine->GetRepairStretch();
 			status->repairStretches = m_engine->GetRepairStretches();
+			status->resuming = m_engine->IsResuming() ? 1 : 0;
 		}
 	}
 

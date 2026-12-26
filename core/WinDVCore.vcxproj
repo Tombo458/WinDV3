@@ -89,6 +89,7 @@
     <ClCompile Include="CaptureGuards.cpp" />
     <ClCompile Include="CaptureNaming.cpp" />
     <ClCompile Include="CaptureReport.cpp" />
+    <ClCompile Include="CaptureResume.cpp" />
     <ClCompile Include="CommandLine.cpp" />
     <ClCompile Include="DVTimecode.cpp" />
     <ClCompile Include="FrameQueue.cpp" />
@@ -103,6 +104,7 @@
     <ClInclude Include="CaptureGuards.h" />
     <ClInclude Include="CaptureNaming.h" />
     <ClInclude Include="CaptureReport.h" />
+    <ClInclude Include="CaptureResume.h" />
     <ClInclude Include="CommandLine.h" />
     <ClInclude Include="DVTimecode.h" />
     <ClInclude Include="FrameQueue.h" />

@@ -105,7 +105,7 @@ typedef struct windv_status {
 	int32_t repairable;     /* missing frames windv_repair_start can go and look for; 0 while capturing */
 	int32_t repairStretch;  /* repairing: the stretch of tape being captured again, from 1 */
 	int32_t repairStretches;
-	int32_t reserved; /* keeps the 64-bit members aligned */
+	int32_t resuming; /* capturing: the video has stopped, and the engine is trying to go on */
 	int64_t time;     /* position in 100 ns units; -1 when idle */
 	int64_t dvTime;   /* camcorder recording time (time_t, local); 0 if unknown */
 } windv_status;

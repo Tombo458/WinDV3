@@ -265,21 +265,20 @@ bool TapeRepair::IsMissingIn(const Interval& stretch) const
 
 void TapeRepair::Found(long position)
 {
-	for (auto gap = m_missing.begin(); gap != m_missing.end(); ++gap) {
-		if (position < gap->first || position > gap->last) {
+	std::vector<Interval> left;
+	for (const Interval& gap : m_missing) {
+		if (position < gap.first || position > gap.last) {
+			left.push_back(gap);
 			continue;
 		}
-		const Interval before{gap->first, position - 1};
-		const Interval after{position + 1, gap->last};
-		gap = m_missing.erase(gap);
-		if (after.first <= after.last) {
-			gap = m_missing.insert(gap, after);
+		if (gap.first < position) {
+			left.push_back({gap.first, position - 1});
 		}
-		if (before.first <= before.last) {
-			m_missing.insert(gap, before);
+		if (position < gap.last) {
+			left.push_back({position + 1, gap.last});
 		}
-		return;
 	}
+	m_missing = std::move(left);
 }
 
 } // namespace windv

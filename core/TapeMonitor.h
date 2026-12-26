@@ -37,6 +37,9 @@ public:
 	// The last frame had a position, and it was not a doubtful one.
 	bool IsSettled() const { return m_last && m_sinceLast == 0; }
 
+	// The last frame had a position, and not the same one as the frame before.
+	bool IsMoving() const { return m_still == 0 && m_blank == 0; }
+
 	long MissingFrames() const { return m_missing; }
 	long GapCount() const { return m_gaps; }
 

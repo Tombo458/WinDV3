@@ -101,7 +101,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] public partial string FileFrameText { get; set; }
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(CaptureTapeCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CaptureTapeCommand), nameof(StopCommand))]
     public partial bool IsCapturing { get; set; }
 
     /// <summary>WinDV is running the tape itself: rewinding, or repairing missing parts.</summary>
@@ -505,7 +505,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             await RunAsync(InitPipelineAsync, resetOnError: false);
         }
-        else if (!present && state != EngineState.Idle)
+        else if (!present && state != EngineState.Idle && state != EngineState.Capturing) // a capture reconnects itself
         {
             await DisconnectAsync(state);
         }
@@ -547,7 +547,7 @@ public sealed partial class MainViewModel : ObservableObject
     // ------------------------------------------------------------------ Transport commands
 
     private bool CanUseDeckButtons() => !IsBusy && !IsRunningTape && (IsRecordTool || CanControlDeck);
-    private bool CanStop() => !IsBusy && (IsRecordTool || CanControlDeck);
+    private bool CanStop() => !IsBusy && (IsRecordTool || CanControlDeck || IsCapturing);
     private bool CanWind() => !IsBusy && !IsRunningTape && IsCaptureTool && CanControlDeck;
     private bool CanRec() => !IsBusy && IsCaptureTool && IsLive;
     private bool CanCaptureTape() => CanRec() && CanControlDeck && !IsCapturing && !IsRunningTape;
@@ -607,6 +607,7 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             await Engine.TransportAsync(DeckCommand.Stop);
+            await LetGoOfMissingDeviceAsync();
             return;
         }
         await InitPipelineAsync();
@@ -624,6 +625,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (_status.State is EngineState.Capturing or EngineState.Repairing or EngineState.Rewinding)
         {
             await Engine.CaptureStopAsync();
+            await LetGoOfMissingDeviceAsync();
             return;
         }
         if (_status.State is EngineState.Idle or EngineState.Finished)
@@ -633,6 +635,16 @@ public sealed partial class MainViewModel : ObservableObject
 
         await StartCaptureAsync(0);
     });
+
+    // A capture was stopped while the camcorder was away: wait for it to return.
+    private async Task LetGoOfMissingDeviceAsync()
+    {
+        if (!_presentDevices.Contains(CaptureDevice))
+        {
+            await Engine.ResetAsync();
+            _waitingForDevice = true;
+        }
+    }
 
     // The whole tape: wind back to the start, then capture.
     [RelayCommand(CanExecute = nameof(CanCaptureTape))]
@@ -821,6 +833,13 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
+        if (reason == StopReason.SignalLost && IsCaptureTool && !_exitOnFinish &&
+            !_presentDevices.Contains(CaptureDevice))
+        {
+            _ = DisconnectAsync(EngineState.Capturing);
+            return;
+        }
+
         switch (reason)
         {
             case StopReason.RewindFailed:
@@ -841,8 +860,8 @@ public sealed partial class MainViewModel : ObservableObject
                     InfoBarSeverity.Warning);
                 break;
             case StopReason.SignalLost:
-                ShowMessage("Capture finished", $"No video arrived for {_settings.SignalLossSeconds} seconds " +
-                    "(end of the tape?), so the capture was stopped and the file saved." + LossNote(),
+                ShowMessage("Capture finished", "No more video arrived (end of the tape?), so the capture was stopped " +
+                    "and the file saved." + LossNote(),
                     LossSeverity());
                 break;
             case StopReason.TapeStopped:
@@ -1008,6 +1027,7 @@ public sealed partial class MainViewModel : ObservableObject
     private string StateText(EngineStatus s) => s.State switch
     {
         EngineState.CapturePaused => "Live. Press REC to capture.",
+        EngineState.Capturing when s.IsResuming => "The video stopped: waiting for it to go on",
         EngineState.Capturing => "Capturing to disk",
         EngineState.Rewinding => "Rewinding to the start of the tape, then capturing",
         EngineState.Repairing => $"Repairing missing parts: {s.RepairStretch} of {s.RepairStretches}",

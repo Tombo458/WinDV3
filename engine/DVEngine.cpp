@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <thread>
 
 namespace {
 
@@ -30,6 +31,14 @@ constexpr std::size_t kPreviewMaxLoad = 50;
 constexpr std::chrono::milliseconds kSignalPoll{250};
 // Free space is checked about once a second of video.
 constexpr int kDiskCheckFrames = 25;
+// A frame is offered to this many new files before the capture ends; the queue
+// holds what arrives in the meantime.
+constexpr int kWriteTries = 5;
+constexpr long kMaxWriteFailures = 10;
+// What may not have reached the disk when writing fails.
+constexpr int kDoubtfulSeconds = 2;
+// How long other threads get to let go of a device before it is opened again.
+constexpr std::chrono::seconds kReleaseTime{2};
 
 // Free bytes available to this user where a capture with this base name goes,
 // or nullopt if that can't be found out (the capture then just carries on).
@@ -94,6 +103,21 @@ std::size_t DVEngine::GetQueueLoad() const
 	return m_queue ? m_queue->Load() : 0;
 }
 
+std::shared_ptr<CDVInput> DVEngine::Input() const
+{
+	std::scoped_lock lock(m_inputMutex);
+	return m_dvInput;
+}
+
+void DVEngine::SetInput(std::shared_ptr<CDVInput> input)
+{
+	{
+		std::scoped_lock lock(m_inputMutex);
+		m_dvInput.swap(input);
+	}
+	// The old one, if any, is released here, outside the lock.
+}
+
 std::size_t DVEngine::GetQueueCapacity() const
 {
 	return m_queue ? m_queue->Capacity() : 0;
@@ -141,8 +165,8 @@ void DVEngine::Destroy()
 	if (m_aviJoiner) {
 		m_aviJoiner->Stop();
 	}
-	if (m_dvInput) {
-		m_dvInput->Stop();
+	if (const auto input = Input()) {
+		input->Stop();
 	}
 	if (m_thread.joinable()) {
 		m_thread.request_stop();
@@ -150,12 +174,10 @@ void DVEngine::Destroy()
 	}
 
 	m_aviJoiner.reset();
-	if (m_dvInput) {
-		if (m_DVctrl) {
-			m_dvInput->CtrlStop();
-		}
-		m_dvInput.reset();
+	if (const auto input = Input(); input && m_DVctrl) {
+		input->CtrlStop();
 	}
+	SetInput(nullptr);
 	m_aviWriter.reset();
 	if (m_dvOutput) {
 		if (m_DVctrl) {
@@ -172,6 +194,7 @@ void DVEngine::Destroy()
 	m_repairable = 0;
 	m_repairStretch = 0;
 	m_repairStretches = 0;
+	m_resuming = false;
 	m_captureUntil = 0;
 	m_counter = -1;
 	m_time = -1;
@@ -193,7 +216,9 @@ void DVEngine::HandleFrame(REFERENCE_TIME duration, std::span<const BYTE> frame)
 
 void DVEngine::EndOfStream()
 {
-	m_queue->Close();
+	if (m_aviJoiner) { // a camcorder that stops may start again: the capture sees to that
+		m_queue->Close();
+	}
 }
 
 void DVEngine::SourceError(const std::wstring& message)
@@ -227,16 +252,18 @@ void DVEngine::BuildCapturing(const std::wstring& device)
 	Destroy();
 	TakeError();
 
-	m_dvInput = std::make_unique<CDVInput>(device);
+	const auto input = std::make_shared<CDVInput>(device);
+	SetInput(input);
+	m_inputDevice = device;
 
 	CMediaType type;
-	m_dvInput->GetMediaType(&type);
+	input->GetMediaType(&type);
 
 	CreateMonitor(type);
 	m_queue = MakeCaptureQueue(type.GetSampleSize());
 
 	m_state = CapturePaused;
-	m_dvInput->Run(this);
+	input->Run(this);
 	StartWorker(&DVEngine::CapturingThread);
 }
 
@@ -245,8 +272,8 @@ void DVEngine::StopCapturing()
 	m_captureUntil = m_framesReceived.load();
 	State expected = Capturing;
 	if (m_state.compare_exchange_strong(expected, CapturePaused)) {
-		if (m_DVctrl) {
-			m_dvInput->CtrlPause();
+		if (const auto input = Input(); input && m_DVctrl) {
+			input->CtrlPause();
 		}
 		return;
 	}
@@ -258,7 +285,8 @@ void DVEngine::StopCapturing()
 
 void DVEngine::StartRepair()
 {
-	if (!m_dvInput || !m_dvInput->CanControl()) {
+	const auto input = Input();
+	if (!input || !input->CanControl()) {
 		throw DShowError(L"WinDV can't run the tape of this device");
 	}
 	State expected = m_state;
@@ -275,7 +303,11 @@ void DVEngine::StartCapturing(const std::wstring& filename, const std::wstring& 
 	if (m_state != CapturePaused) {
 		return;
 	}
-	if (fromStart && !m_dvInput->CanControl()) {
+	const auto input = Input();
+	if (!input) {
+		throw DShowError(L"The camcorder is not connected");
+	}
+	if (fromStart && !input->CanControl()) {
 		throw DShowError(L"WinDV can't run the tape of this device");
 	}
 	CreateCaptureDirectory(filename);
@@ -291,6 +323,7 @@ void DVEngine::StartCapturing(const std::wstring& filename, const std::wstring& 
 		m_target = {filename, dtformat, ndigits};
 	}
 	m_captureTime = captureTime;
+	m_tapeHeld = false;
 	if (fromStart) {
 		m_state = Rewinding; // the capture thread goes on from here
 		return;
@@ -298,7 +331,7 @@ void DVEngine::StartCapturing(const std::wstring& filename, const std::wstring& 
 	++m_session;
 	m_state = Capturing;
 	if (m_DVctrl) {
-		m_dvInput->CtrlPlay();
+		input->CtrlPlay();
 	}
 }
 
@@ -343,13 +376,14 @@ void DVEngine::StartRecording()
 
 bool DVEngine::CanControlDeck() const
 {
-	return (m_dvInput && m_dvInput->CanControl()) || (m_dvOutput && m_dvOutput->CanControl());
+	const auto input = Input();
+	return (input && input->CanControl()) || (m_dvOutput && m_dvOutput->CanControl());
 }
 
 windv::DeckMode DVEngine::GetDeckMode()
 {
-	if (m_dvInput) {
-		return m_dvInput->Mode();
+	if (const auto input = Input()) {
+		return input->Mode();
 	}
 	if (m_dvOutput) {
 		return m_dvOutput->Mode();
@@ -359,8 +393,12 @@ windv::DeckMode DVEngine::GetDeckMode()
 
 void DVEngine::Transport(windv::DeckCommand command)
 {
-	if (m_dvInput) {
-		m_dvInput->Command(command);
+	using windv::DeckCommand;
+	if (const auto input = Input()) {
+		const bool plays = command == DeckCommand::Play ||
+		                   (command == DeckCommand::Pause && input->Mode() == windv::DeckMode::Paused);
+		m_tapeHeld = !plays;
+		input->Command(command);
 	}
 }
 
@@ -414,6 +452,161 @@ void DVEngine::FinishWriter()
 			}
 			WriteReport();
 		}
+		if (result.failure) {
+			throw DShowError(*result.failure);
+		}
+	}
+}
+
+void DVEngine::WriteFrame(const windv::FrameQueue::Frame& frame, std::time_t dvTime, const CMediaType& type)
+{
+	for (int tries = 1;; ++tries) {
+		try {
+			if (!m_aviWriter) {
+				CaptureTarget target;
+				{
+					std::scoped_lock lock(m_mutex);
+					target = m_target;
+				}
+				m_fileFrameCount = 0;
+				m_writerCounter = 0;
+				m_aviWriter = std::make_unique<CAVIWriter>(target.filename, target.dtformat, target.ndigits, dvTime,
+				                                           m_type2AVI, type);
+			}
+			if (m_writerCounter % (std::max)(m_everyNth.load(), 1) == 0) {
+				m_aviWriter->HandleFrame(frame.duration, frame.data);
+				++m_fileFrameCount;
+			}
+			++m_writerCounter;
+			if (dvTime > 0 && m_aviWriter->m_dvTime <= 0) {
+				m_aviWriter->m_dvTime = dvTime;
+			}
+			return;
+		} catch (const DShowError& e) {
+			if (tries >= kWriteTries || m_state != Capturing) {
+				throw;
+			}
+			const long framesInFile = m_aviWriter ? m_fileFrameCount.load() : 0;
+			try {
+				FinishWriter();
+			} catch (const DShowError&) {
+				// The same failure once more.
+			}
+			RecoverWriter(e.Message(), framesInFile);
+		}
+		std::this_thread::sleep_for(std::chrono::seconds(tries));
+	}
+}
+
+void DVEngine::CloseCaptureFile()
+{
+	const long framesInFile = m_aviWriter ? m_fileFrameCount.load() : 0;
+	try {
+		FinishWriter();
+	} catch (const DShowError& e) {
+		RecoverWriter(e.Message(), framesInFile);
+	}
+}
+
+void DVEngine::RecoverWriter(const std::wstring& message, long framesInFile)
+{
+	if (++m_writeFailures > kMaxWriteFailures) {
+		throw DShowError(message);
+	}
+	m_report->AddInterruption(std::time(nullptr), message);
+	if (m_lastPosition && framesInFile > 0 && m_everyNth <= 1) {
+		// Have the repair capture the end of the file again.
+		const long last = m_tapeMap.Unique(*m_lastPosition);
+		long first = last - (std::min)(framesInFile, static_cast<long>(kDoubtfulSeconds) * m_frameRate) + 1;
+		if (!m_gapList.empty()) {
+			first = (std::max)(first, m_gapList.back().position + m_gapList.back().frames);
+		}
+		if (first <= last) {
+			AddGap({m_tapeMap.ToTape(first), last - first + 1}, first, m_lastRecordedAt);
+		}
+	}
+	WriteReport();
+}
+
+void DVEngine::AddGap(const windv::TapeMonitor::Gap& gap, long position, std::time_t recordedAt)
+{
+	m_report->AddGap(gap, m_frameRate, recordedAt);
+	m_gapList.push_back({position, gap.frames});
+	m_missing += gap.frames;
+	++m_gaps;
+}
+
+void DVEngine::ResumeStep(bool signal, windv::CaptureResume::Clock::time_point now)
+{
+	using Action = windv::CaptureResume::Action;
+	if (m_tapeHeld || !m_resume.Due(now)) {
+		return;
+	}
+	auto input = Input();
+	const Action action = m_resume.Update(input ? input->Mode() : windv::DeckMode::Unknown, signal, now);
+	if (action == Action::None) {
+		return;
+	}
+	if (!m_resuming.exchange(true)) {
+		m_interruptedAt = std::time(nullptr);
+	}
+	if (!signal && !m_resumeCheck) {
+		CloseCaptureFile(); // safe on disk, whatever comes next
+		m_resumeCheck.emplace(m_lastPosition, m_lastRecordedAt, m_frameRate);
+	}
+
+	switch (action) {
+	case Action::None:
+		break;
+	case Action::Play:
+		PlayOn();
+		break;
+	case Action::Restart:
+		if (input) {
+			try {
+				input->Stop();
+				input->Run(this);
+				PlayOn();
+				m_droppedBase = input->GetDroppedFrames() - m_dropped;
+			} catch (const DShowError& e) {
+				OutputDebugStringW((L"Can't restart: " + e.Message() + L"\n").c_str());
+			}
+		}
+		break;
+	case Action::Reconnect:
+		input.reset();
+		Reconnect();
+		break;
+	}
+}
+
+void DVEngine::PlayOn()
+{
+	if (const auto input = Input(); input && m_DVctrl) {
+		input->Request(windv::DeckRequest::Play);
+	}
+}
+
+void DVEngine::Reconnect()
+{
+	// The device can be opened only once, so the old connection has to go first;
+	// the engine thread may just be asking it for the deck's mode.
+	const std::weak_ptr<CDVInput> old = Input();
+	SetInput(nullptr);
+	const auto until = std::chrono::steady_clock::now() + kReleaseTime;
+	while (!old.expired() && std::chrono::steady_clock::now() < until) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	try {
+		const auto input = std::make_shared<CDVInput>(m_inputDevice);
+		SetInput(input);
+		input->Run(this);
+		PlayOn();
+		m_droppedBase = input->GetDroppedFrames() - m_dropped;
+		m_resume.Reconnected(true);
+	} catch (const DShowError& e) {
+		OutputDebugStringW((L"Can't connect again: " + e.Message() + L"\n").c_str());
+		m_resume.Reconnected(e.GetCause() != DShowError::Cause::DeviceNotFound);
 	}
 }
 
@@ -430,6 +623,7 @@ void DVEngine::FinishCapture(const std::wstring& reason)
 	if (m_everyNth <= 1 && !m_gapList.empty()) {
 		m_repairable = windv::TapeRepair(m_gapList, m_frameRate, windv::TapeRepair::Clock::now()).MissingFrames();
 	}
+	m_resuming = false;
 	m_inCapture = false;
 }
 
@@ -467,7 +661,7 @@ void DVEngine::RepairStep(const std::optional<windv::FrameQueue::Frame>& frame, 
 		FinishWriter();
 	}
 	if (step.request != windv::DeckRequest::None) {
-		m_dvInput->Request(step.request);
+		Input()->Request(step.request);
 	}
 	if (m_repair->Done()) {
 		const bool failed = m_repair->Failed();
@@ -488,9 +682,9 @@ void DVEngine::RewindStep()
 	}
 	m_nextRewindStep = now + kSignalPoll;
 
-	const windv::DeckRequest request = m_rewind->Update(m_dvInput->Mode(), now);
+	const windv::DeckRequest request = m_rewind->Update(Input()->Mode(), now);
 	if (request != windv::DeckRequest::None) {
-		m_dvInput->Request(request);
+		Input()->Request(request);
 	}
 	if (!m_rewind->Done()) {
 		return;
@@ -504,14 +698,14 @@ void DVEngine::RewindStep()
 	++m_session;
 	State expected = Rewinding;
 	if (m_state.compare_exchange_strong(expected, Capturing)) {
-		m_dvInput->Request(windv::DeckRequest::Play);
+		Input()->Request(windv::DeckRequest::Play);
 	}
 }
 
 void DVEngine::FinishRepair(const std::wstring& reason)
 {
 	if (!m_repair->Done()) {
-		m_dvInput->Request(windv::DeckRequest::Stop);
+		Input()->Request(windv::DeckRequest::Stop);
 	}
 	FinishWriter();
 
@@ -572,11 +766,9 @@ void DVEngine::FinishOnItsOwn(State from, StopReason reason)
 void DVEngine::CaptureLoop()
 {
 	CMediaType type;
-	m_dvInput->GetMediaType(&type);
+	Input()->GetMediaType(&type);
 
-	long counter = 0;
 	long taken = 0; // frames taken from the queue, to compare with m_framesReceived
-	long dropped = 0;
 	std::time_t dvTime = 0, lastValidDVTime = 0;
 	m_counter = 0;
 	m_time = 0;
@@ -619,7 +811,7 @@ void DVEngine::CaptureLoop()
 			RewindStep();
 		} else if (m_rewind) {
 			m_rewind.reset();
-			m_dvInput->Request(windv::DeckRequest::Stop);
+			Input()->Request(windv::DeckRequest::Stop);
 		}
 		if (state == Idle && !draining) {
 			break;
@@ -633,7 +825,13 @@ void DVEngine::CaptureLoop()
 			m_gapList.clear();
 			m_repairable = 0;
 			framesSinceDiskCheck = kDiskCheckFrames; // check straight away
-			dropped = m_dvInput->GetDroppedFrames();
+			m_resume = {};
+			m_resumeCheck.reset();
+			m_resuming = false;
+			m_writeFailures = 0;
+			m_lastPosition.reset();
+			m_lastRecordedAt = 0;
+			m_droppedBase = Input() ? Input()->GetDroppedFrames() : 0;
 			m_dropped = 0;
 			m_missing = 0;
 			m_gaps = 0;
@@ -653,8 +851,11 @@ void DVEngine::CaptureLoop()
 			if (m_queue->IsClosed()) {
 				break;
 			}
-			if (m_inCapture && signal.Lost(now)) {
-				stopItself(StopReason::SignalLost, L"no signal from the camcorder");
+			if (m_inCapture) {
+				ResumeStep(false, now);
+				if (m_resume.DeviceLost() || (signal.Lost(now) && (m_resume.GaveUp() || m_tapeHeld))) {
+					stopItself(StopReason::SignalLost, L"no signal from the camcorder");
+				}
 			} else if (state == Repairing) {
 				RepairStep(frame, 0, type);
 			}
@@ -695,6 +896,22 @@ void DVEngine::CaptureLoop()
 			continue;
 		}
 		signal.Frame(now);
+		const auto position = windv::GetDVTapePosition(frame->data);
+		if (m_resumeCheck) {
+			const auto verdict = m_resumeCheck->Frame(position, newDVTime);
+			if (verdict == windv::ResumeCheck::Verdict::Skip) {
+				m_resume.Postpone(now);
+				continue;
+			}
+			m_resumeCheck.reset();
+			if (verdict == windv::ResumeCheck::Verdict::Rewound) {
+				if (const auto input = Input(); input && m_DVctrl) {
+					input->Request(windv::DeckRequest::Stop);
+				}
+				stopItself(StopReason::TapeStopped, L"the tape had gone back to an earlier part");
+				continue;
+			}
+		}
 
 		if (++framesSinceDiskCheck >= kDiskCheckFrames) {
 			framesSinceDiskCheck = 0;
@@ -707,51 +924,46 @@ void DVEngine::CaptureLoop()
 
 		const int threshold = m_discontinuityThreshold;
 		if (m_aviWriter && (m_fileFrameCount >= m_maxAVIFrames || (threshold > 0 && deltaDVTime > threshold))) {
-			FinishWriter();
+			CloseCaptureFile();
 		}
-		if (!m_aviWriter) {
-			CaptureTarget target;
-			{
-				std::scoped_lock lock(m_mutex);
-				target = m_target;
-			}
-			m_aviWriter = std::make_unique<CAVIWriter>(target.filename, target.dtformat, target.ndigits, dvTime,
-			                                           m_type2AVI, type);
-			m_fileFrameCount = 0;
-			counter = 0;
-		}
-		if (counter % (std::max)(m_everyNth.load(), 1) == 0) {
-			m_aviWriter->HandleFrame(frame->duration, frame->data);
-			++m_fileFrameCount;
-		}
-		if (dvTime > 0 && m_aviWriter->m_dvTime <= 0) {
-			m_aviWriter->m_dvTime = dvTime;
-		}
-		++counter;
+		m_frameRate = windv::DVFrameRate(frame->data.size());
+		WriteFrame(*frame, dvTime, type);
 		++m_counter;
 		m_time += frame->duration;
 
-		const int frameRate = windv::DVFrameRate(frame->data.size());
-		const auto position = windv::GetDVTapePosition(frame->data);
 		const auto gap = tape.Frame(position);
-		m_frameRate = frameRate;
 		if (position && tape.IsSettled()) {
 			m_tapeMap.Add(tape.Restarts(), *position, dvTime);
+			m_lastPosition = position;
+		}
+		if (dvTime > 0) {
+			m_lastRecordedAt = dvTime;
 		}
 		if (gap) {
-			m_report->AddGap(*gap, frameRate, dvTime);
-			m_gapList.push_back({m_tapeMap.Unique(gap->position), gap->frames});
-			m_missing = tape.MissingFrames();
-			m_gaps = tape.GapCount();
+			AddGap(*gap, m_tapeMap.Unique(gap->position), dvTime);
 		}
-		m_dropped = m_dvInput->GetDroppedFrames() - dropped;
-		m_report->SetTotals(m_counter, m_dropped, frameRate);
+		if (const auto input = Input()) {
+			m_dropped = input->GetDroppedFrames() - m_droppedBase;
+		}
+		m_report->SetTotals(m_counter, m_dropped, m_frameRate);
+
+		if (!tape.IsMoving()) {
+			ResumeStep(true, now);
+		} else {
+			m_resume.Moving(now);
+			if (m_resuming.exchange(false)) {
+				m_report->AddInterruption(m_interruptedAt, L"the video had stopped; went on after " +
+				                                               std::to_wstring(std::time(nullptr) - m_interruptedAt) +
+				                                               L" s of trying");
+				WriteReport();
+			}
+		}
 
 		const REFERENCE_TIME captureTime = m_captureTime;
 		if (captureTime && m_time >= captureTime) {
 			m_captureTime = 0;
 			stopItself(StopReason::Duration, L"captured the requested length");
-		} else if (tape.Ended(m_signalLossSeconds, frameRate)) {
+		} else if (tape.Ended(m_signalLossSeconds, m_frameRate)) {
 			stopItself(StopReason::TapeStopped, L"the tape stopped or is blank");
 		}
 	}
