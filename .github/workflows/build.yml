@@ -7,7 +7,7 @@ name: Build
 
 on:
   push:
-    branches: [main, versie-3]
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
