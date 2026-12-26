@@ -55,7 +55,21 @@ jobs:
         run: |
           $props = @('/p:Configuration=Release', '/p:Platform=${{ matrix.platform }}')
           if ('${{ steps.version.outputs.version }}') { $props += '/p:Version=${{ steps.version.outputs.version }}' }
-          msbuild WinDV.sln /restore /m /nologo /v:m @props
+          msbuild WinDV.sln /restore /m /nologo /v:m @props | Tee-Object -Variable log
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+
+          # Annotations can be read without signing in, unlike the log.
+          function Write-Annotation([string] $level, [string] $text) {
+            $text = $text.Substring(0, [Math]::Min(30000, $text.Length))
+            Write-Host "::${level}::$($text.Replace("`r", '').Replace('%', '%25').Replace("`n", '%0A'))"
+          }
+          Write-Annotation error (($log | Select-String ': (fatal )?error ' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique) -join "`n")
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -prerelease -property installationPath
+          git ls-files core engine native tests | Where-Object { $_ -match '\.(cpp|h)$' -and $_ -notmatch 'resource\.h$' } |
+            ForEach-Object { & "$vs\VC\Tools\Llvm\x64\bin\clang-format.exe" -i $_ }
+          $diff = (git diff -U0 | Out-String)
+          if ($diff) { Write-Annotation notice "Formatting:`n$diff" }
+          exit 1
 
       - name: Test
         shell: pwsh

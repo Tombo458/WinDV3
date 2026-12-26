@@ -107,8 +107,7 @@ public:
 	void BuildCapturing(const std::wstring& device);
 	// fromStart: wind the tape back to the start first (see TapeRewind.h).
 	void StartCapturing(const std::wstring& filename, const std::wstring& dtformat, int ndigits,
-	                    REFERENCE_TIME captureTime = 0,
-	                    bool fromStart = false);
+	                    REFERENCE_TIME captureTime = 0, bool fromStart = false);
 	void StopCapturing(); // or repairing, or rewinding
 	// Runs the tape back to the missing parts of the last capture and captures
 	// them again, into files of their own (see TapeRepair.h). Ends by itself.
